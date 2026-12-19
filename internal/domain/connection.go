@@ -10,24 +10,23 @@ import (
 // BankConnection stores the authorization and link between an external bank and a Midaz account,
 // supporting subaccount hierarchy under a Mother Account (CNPJ master) and reconciliation configuration.
 type BankConnection struct {
-	ID                                string    `json:"id"`
-	Provider                          string    `json:"provider"` // "openfinance" or "pluggy"
-	BankCompe                         string    `json:"bankCompe"`
-	BankAccountID                     string    `json:"bankAccountId"`
-	MidazAccountAlias                 string    `json:"midazAccountAlias"`
-	MotherAccountID                   string    `json:"motherAccountId,omitempty"`
-	MotherAccountAlias                string    `json:"motherAccountAlias,omitempty"`
-	ReconciliationEnabled             bool      `json:"reconciliationEnabled"`
-	ReconciliationReceivablesAccount  string    `json:"reconciliationReceivablesAccount,omitempty"`
-	MatcherContextID                  string    `json:"matcherContextId,omitempty"`
-	ClearingAccountAlias              string    `json:"clearingAccountAlias,omitempty"`
-	ConsentID                         string    `json:"consentId"`
-	AccessToken                       string    `json:"accessToken"`
-	RefreshToken                      string    `json:"refreshToken"`
-	TokenExpiresAt                    time.Time `json:"tokenExpiresAt"`
-	Status                            string    `json:"status"` // "ACTIVE", "EXPIRED", "REVOKED"
-	CreatedAt                         time.Time `json:"createdAt"`
-	UpdatedAt                         time.Time `json:"updatedAt"`
+	ID                               string    `json:"id"`
+	Provider                         string    `json:"provider"` // "openfinance" or "pluggy"
+	BankCompe                        string    `json:"bankCompe"`
+	BankAccountID                    string    `json:"bankAccountId"`
+	MidazAccountAlias                string    `json:"midazAccountAlias"`
+	MotherAccountID                  string    `json:"motherAccountId,omitempty"`
+	MotherAccountAlias               string    `json:"motherAccountAlias,omitempty"`
+	ReconciliationEnabled            bool      `json:"reconciliationEnabled"`
+	ReconciliationReceivablesAccount string    `json:"reconciliationReceivablesAccount,omitempty"`
+	ClearingAccountAlias             string    `json:"clearingAccountAlias,omitempty"`
+	ConsentID                        string    `json:"consentId"`
+	AccessToken                      string    `json:"accessToken"`
+	RefreshToken                     string    `json:"refreshToken"`
+	TokenExpiresAt                   time.Time `json:"tokenExpiresAt"`
+	Status                           string    `json:"status"` // "ACTIVE", "EXPIRED", "REVOKED"
+	CreatedAt                        time.Time `json:"createdAt"`
+	UpdatedAt                        time.Time `json:"updatedAt"`
 }
 
 // SyncCheckpoint records the incremental cursor for continuous bank sync.
@@ -41,16 +40,57 @@ type SyncCheckpoint struct {
 	LastSyncedAt    time.Time `json:"lastSyncedAt"`
 }
 
-// ProcessedTransaction represents an ingested transaction ledger entry for deduplication.
+// Processed transaction statuses.
+const (
+	// TxStatusPostedDirect: posted to Midaz right away against the connection's clearing account.
+	TxStatusPostedDirect = "POSTED_DIRECT"
+	// TxStatusAwaitingReconciliation: credit on a connection with reconciliation enabled. It is kept
+	// here WITHOUT any Midaz posting until the external reconciler decides its source account,
+	// because a Midaz transaction cannot have its source changed afterwards. There is no timeout.
+	TxStatusAwaitingReconciliation = "AWAITING_RECONCILIATION"
+	// TxStatusPosting: transient claim while a held line is being posted (prevents double posting).
+	TxStatusPosting = "POSTING"
+	// TxStatusPostedAfterReconciliation: held line posted by this plugin with the source chosen by the reconciler.
+	TxStatusPostedAfterReconciliation = "POSTED_AFTER_RECONCILIATION"
+	// TxStatusSettledViaReceivables: held line posted elsewhere (receivables plugin settlement) and only recorded here.
+	TxStatusSettledViaReceivables = "SETTLED_VIA_RECEIVABLES"
+)
+
+// ProcessedTransaction represents an ingested bank statement line: either already posted to Midaz
+// or held while awaiting reconciliation. It is also the deduplication record.
 type ProcessedTransaction struct {
-	ID                   string          `json:"id"`
-	ConnectionID         string          `json:"connectionId"`
-	BankTransactionID    string          `json:"bankTransactionId"`
-	MidazTransactionCode string          `json:"midazTransactionCode"`
-	Amount               decimal.Decimal `json:"amount"`
-	CreditDebit          string          `json:"creditDebit"`
-	Status               string          `json:"status,omitempty"` // "POSTED_DIRECT", "SETTLED_VIA_RECEIVABLES"
-	SyncedAt             time.Time       `json:"syncedAt"`
+	ID                   string           `json:"id"`
+	ConnectionID         string           `json:"connectionId"`
+	BankTransactionID    string           `json:"bankTransactionId"`
+	MidazTransactionCode string           `json:"midazTransactionCode,omitempty"`
+	Amount               decimal.Decimal  `json:"amount"`
+	CreditDebit          string           `json:"creditDebit"`
+	Status               string           `json:"status,omitempty"`             // see TxStatus* constants; empty means POSTED_DIRECT
+	SourceAccountAlias   string           `json:"sourceAccountAlias,omitempty"` // Midaz source used when the line was posted
+	BookingDate          time.Time        `json:"bookingDate,omitempty"`
+	Transaction          *BankTransaction `json:"transaction,omitempty"` // Full bank line, kept so a held line can be posted later
+	SyncedAt             time.Time        `json:"syncedAt"`
+	ResolvedAt           *time.Time       `json:"resolvedAt,omitempty"`
+}
+
+// HeldTransactionFilter narrows the listing of lines awaiting reconciliation.
+type HeldTransactionFilter struct {
+	ConnectionID string
+	Limit        int
+	Offset       int
+}
+
+// HeldTransactionRepository manages bank lines held while awaiting reconciliation.
+type HeldTransactionRepository interface {
+	FindProcessedTransaction(ctx context.Context, bankTxID string) (*ProcessedTransaction, error)
+	ListAwaitingReconciliation(ctx context.Context, filter HeldTransactionFilter) ([]ProcessedTransaction, error)
+	// ClaimHeldTransaction atomically moves a line from AWAITING_RECONCILIATION to POSTING.
+	// Returns false when the line is not (or no longer) awaiting reconciliation.
+	ClaimHeldTransaction(ctx context.Context, bankTxID string) (bool, error)
+	// UnclaimHeldTransaction moves a line from POSTING back to AWAITING_RECONCILIATION after a failed post.
+	UnclaimHeldTransaction(ctx context.Context, bankTxID string) error
+	// ResolveHeldTransaction records the final status of a held line (from AWAITING_RECONCILIATION or POSTING).
+	ResolveHeldTransaction(ctx context.Context, bankTxID, status, midazTxCode, sourceAccountAlias string) (bool, error)
 }
 
 // StorageRepository defines the persistence operations for connections, checkpoints, and idempotency.
@@ -80,4 +120,3 @@ type ExternalAccount struct {
 	AssetCode string `json:"assetCode"`
 	Type      string `json:"type"`
 }
-

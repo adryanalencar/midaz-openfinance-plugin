@@ -32,6 +32,7 @@ func main() {
 
 	// 4. Initialize PostgreSQL Database, Run Migrations & Setup Repository
 	var storageRepo domain.StorageRepository
+	var heldStorage command.HeldStorage
 	db, err := postgres.ConnectPostgres(cfg.PostgreSQLDSN())
 	if err != nil {
 		logger.Warnf("PostgreSQL database connection deferred: %v", err)
@@ -53,7 +54,9 @@ func main() {
 			logger.Infof("Database auto-migration is disabled (DB_AUTO_MIGRATE=false)")
 		}
 
-		storageRepo = postgres.NewPostgresRepository(db)
+		pgRepo := postgres.NewPostgresRepository(db)
+		storageRepo = pgRepo
+		heldStorage = pgRepo
 	}
 
 	// 5. Initialize Provider (openfinance direct or pluggy aggregator)
@@ -76,6 +79,9 @@ func main() {
 
 	// 8. Initialize CQRS Application Services
 	syncTransactionsCmd := command.NewSyncTransactionsUseCase(provider, midazClient)
+	if storageRepo != nil {
+		syncTransactionsCmd.WithStorage(storageRepo)
+	}
 	getSyncStatusQuery := query.NewGetSyncStatusUseCase(provider.GetName())
 
 	// 9. Setup Background Autonomous Sync Worker
@@ -101,7 +107,11 @@ func main() {
 	// 11. Setup HTTP In Adapters (Manifest + Sync + Webhooks + Pluggy + Internal + External + Health)
 	manifestHandler := httpIn.NewManifestHandler(cfg)
 	syncHandler := httpIn.NewSyncHandler(syncTransactionsCmd, getSyncStatusQuery)
-	internalHandler := httpIn.NewInternalHandler(storageRepo)
+	var resolveHeldCmd *command.ResolveHeldTransactionUseCase
+	if heldStorage != nil {
+		resolveHeldCmd = command.NewResolveHeldTransactionUseCase(heldStorage, midazClient)
+	}
+	internalHandler := httpIn.NewInternalHandler(heldStorage, resolveHeldCmd, cfg.InternalAPIToken)
 	externalHandler := httpIn.NewExternalHandler(midazClient)
 	router := httpIn.NewRouter(manifestHandler, syncHandler, webhookHandler, pluggyHandler, internalHandler, externalHandler)
 

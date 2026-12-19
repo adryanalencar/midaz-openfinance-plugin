@@ -32,6 +32,7 @@ services:
       - MIDAZ_ORGANIZATION_ID=00000000-0000-0000-0000-000000000000
       - MIDAZ_LEDGER_ID=00000000-0000-0000-0000-000000000000
       - MIDAZ_CLEARING_ACCOUNT_ALIAS=@external/BRL:openfinance
+      - INTERNAL_API_TOKEN=${INTERNAL_API_TOKEN:-}
       - OPENFINANCE_ENVIRONMENT=sandbox
       - OPENFINANCE_DIRECTORY_URL=https://matls-auth.sandbox.directory.openbankingbrasil.org.br
     depends_on:

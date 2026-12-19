@@ -188,7 +188,7 @@ func TestHandlePluggyWebhook_TransactionsCreated_Success(t *testing.T) {
 	assert.Equal(t, 1, midazCalls)
 	assert.Len(t, storage.recordedTxs, 1)
 	assert.Equal(t, "tx-webhook-01", storage.recordedTxs[0].BankTransactionID)
-	assert.Equal(t, "OFP-PLG-tx-webhook-01", storage.recordedTxs[0].MidazTransactionCode)
+	assert.Equal(t, "OFP-tx-webhook-01", storage.recordedTxs[0].MidazTransactionCode)
 
 	cp, err := storage.GetCheckpoint(context.Background(), "conn-01")
 	assert.NoError(t, err)

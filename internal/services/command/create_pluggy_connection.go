@@ -21,7 +21,6 @@ type CreatePluggyConnectionCommand struct {
 	MotherAccountAlias               string `json:"motherAccountAlias,omitempty"`
 	ReconciliationEnabled            bool   `json:"reconciliationEnabled,omitempty"`
 	ReconciliationReceivablesAccount string `json:"reconciliationReceivablesAccount,omitempty"`
-	MatcherContextID                 string `json:"matcherContextId,omitempty"`
 }
 
 // CreatePluggyConnectionUseCase binds a Pluggy Item/Account to a Midaz Account Alias.
@@ -98,9 +97,8 @@ func (uc *CreatePluggyConnectionUseCase) Execute(ctx context.Context, cmd *Creat
 		MotherAccountAlias:               cmd.MotherAccountAlias,
 		ReconciliationEnabled:            cmd.ReconciliationEnabled,
 		ReconciliationReceivablesAccount: cmd.ReconciliationReceivablesAccount,
-		MatcherContextID:                 cmd.MatcherContextID,
 		ClearingAccountAlias:             clearingAlias,
-		ConsentID:                         cmd.ItemID,
+		ConsentID:                        cmd.ItemID,
 		Status:                           string(item.Status),
 		CreatedAt:                        time.Now().UTC(),
 		UpdatedAt:                        time.Now().UTC(),
