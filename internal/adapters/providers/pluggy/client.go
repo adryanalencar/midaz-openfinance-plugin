@@ -343,6 +343,12 @@ func (c *PluggyClient) FetchTransactionsFromLink(ctx context.Context, link strin
 		fetchURL = fmt.Sprintf("%s/v2/transactions%s", c.cfg.PluggyBaseURL, link)
 	}
 
+	// The link comes from the webhook payload: never send the API key anywhere
+	// other than the configured Pluggy API host.
+	if err := c.ensurePluggyURL(fetchURL); err != nil {
+		return nil, nil, err
+	}
+
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, fetchURL, nil)
 	if err != nil {
 		return nil, nil, err
@@ -470,4 +476,20 @@ func mapRawTransaction(raw RawPluggyTransaction, defaultAccountID string) (domai
 // HealthCheck validates connectivity and active credentials with the Pluggy API.
 func (c *PluggyClient) HealthCheck(ctx context.Context) error {
 	return c.Authenticate(ctx)
+}
+
+// ensurePluggyURL rejects any URL whose scheme or host differs from PLUGGY_BASE_URL.
+func (c *PluggyClient) ensurePluggyURL(raw string) error {
+	base, err := url.Parse(c.cfg.PluggyBaseURL)
+	if err != nil || base.Host == "" {
+		return fmt.Errorf("pluggy: invalid PLUGGY_BASE_URL")
+	}
+	u, err := url.Parse(raw)
+	if err != nil {
+		return fmt.Errorf("pluggy: invalid transactions link")
+	}
+	if !strings.EqualFold(u.Scheme, base.Scheme) || !strings.EqualFold(u.Host, base.Host) || u.User != nil {
+		return fmt.Errorf("pluggy: refusing transactions link outside %s", base.Host)
+	}
+	return nil
 }

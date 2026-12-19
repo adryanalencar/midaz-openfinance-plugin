@@ -45,3 +45,37 @@ func TestConfig_PostgreSQLDSN_DBURIFallback(t *testing.T) {
 	assert.Equal(t, uri, cfg.PostgreSQLDSN())
 	assert.Equal(t, "DB_URI (configured)", cfg.RedactedPostgreSQLDSN())
 }
+
+func TestConfig_Validate(t *testing.T) {
+	valid := func() Config {
+		return Config{
+			DBPassword:          "db-pass",
+			InternalAPIToken:    "internal-token-0123456789abcdef0123",
+			Provider:            "pluggy",
+			PluggyWebhookSecret: "whsec_abc",
+		}
+	}
+
+	cfg := valid()
+	assert.NoError(t, cfg.Validate())
+
+	cfg = valid()
+	cfg.DBPassword = ""
+	assert.Error(t, cfg.Validate())
+	cfg.DatabaseURL = "postgres://u:p@db:5432/x"
+	assert.NoError(t, cfg.Validate())
+
+	cfg = valid()
+	cfg.InternalAPIToken = "short"
+	assert.Error(t, cfg.Validate())
+
+	cfg = valid()
+	cfg.PluggyWebhookSecret = " , "
+	assert.Error(t, cfg.Validate())
+	cfg.Provider = "openfinance"
+	assert.NoError(t, cfg.Validate(), "webhook secret only required when Pluggy is enabled")
+
+	cfg = valid()
+	cfg.PluggyWebhookSecret = "whsec_old, whsec_new"
+	assert.Equal(t, []string{"whsec_old", "whsec_new"}, cfg.PluggyWebhookSecrets())
+}

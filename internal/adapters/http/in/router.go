@@ -53,7 +53,8 @@ func NewRouter(mh *ManifestHandler, sh *SyncHandler, wh *WebhookHandler, ph *Plu
 
 	// Internal inter-plugin coordination endpoints
 	if ih != nil {
-		v1.Post("/internal/transactions/mark-processed", ih.MarkProcessed)
+		internal := v1.Group("/internal", ih.RequireToken)
+		internal.Post("/transactions/mark-processed", ih.MarkProcessed)
 	}
 
 	return app
