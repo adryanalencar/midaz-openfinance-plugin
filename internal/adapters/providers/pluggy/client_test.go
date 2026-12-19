@@ -184,3 +184,24 @@ func TestPluggyClient_FullLifecycle(t *testing.T) {
 	assert.NoError(t, err)
 	assert.Equal(t, 1, deleteItemCalls)
 }
+
+func TestFetchTransactionsFromLink_RejectsForeignHost(t *testing.T) {
+	leaked := false
+	evil := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-API-KEY") != "" {
+			leaked = true
+		}
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"results":[]}`))
+	}))
+	defer evil.Close()
+
+	cfg := &bootstrap.Config{PluggyBaseURL: "https://api.pluggy.ai"}
+	c, _ := NewPluggyClient(cfg)
+	c.apiKey = "cached-api-key"
+	c.apiKeyExp = time.Now().Add(time.Hour)
+
+	_, _, err := c.FetchTransactionsFromLink(context.Background(), evil.URL+"/v2/transactions?itemId=x")
+	assert.Error(t, err)
+	assert.False(t, leaked, "API key must never be sent to a host other than PLUGGY_BASE_URL")
+}
