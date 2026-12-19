@@ -67,7 +67,9 @@ func NewMidazClient(cfg *bootstrap.Config) *Client {
 
 // PostDoubleEntryTransaction posts an inflow or outflow transaction to Midaz balancing against @external/BRL,
 // the single external account Midaz creates itself. The origin is carried in metadata ("origin", "provider").
-func (c *Client) PostDoubleEntryTransaction(ctx context.Context, tx domain.BankTransaction, targetAccountAlias string) error {
+// counterpartAlias optionally replaces @external/BRL: the Arcv reconciler uses it to post a held deposit
+// with the receivables account as its source.
+func (c *Client) PostDoubleEntryTransaction(ctx context.Context, tx domain.BankTransaction, targetAccountAlias string, counterpartAlias ...string) error {
 	url := fmt.Sprintf("%s/v1/organizations/%s/ledgers/%s/transactions/json",
 		c.cfg.MidazTransactionURL, c.cfg.MidazOrganizationID, c.cfg.MidazLedgerID)
 
@@ -75,6 +77,9 @@ func (c *Client) PostDoubleEntryTransaction(ctx context.Context, tx domain.BankT
 	integerValue := tx.Amount.Mul(decimal.NewFromInt(100)).IntPart()
 
 	clearingAlias := domain.ExternalBRLAccountAlias
+	if len(counterpartAlias) > 0 && strings.TrimSpace(counterpartAlias[0]) != "" {
+		clearingAlias = strings.TrimSpace(counterpartAlias[0])
+	}
 
 	var sourceAlias, destAlias string
 

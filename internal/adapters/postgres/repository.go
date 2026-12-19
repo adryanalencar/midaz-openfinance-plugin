@@ -3,6 +3,7 @@ package postgres
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
@@ -10,6 +11,7 @@ import (
 	"github.com/LerianStudio/midaz-plugin-openfinance/internal/domain"
 	"github.com/google/uuid"
 	_ "github.com/lib/pq"
+	"github.com/shopspring/decimal"
 )
 
 // Repository implements domain.StorageRepository backed by PostgreSQL.
@@ -37,9 +39,9 @@ func (r *Repository) SaveConnection(ctx context.Context, conn *domain.BankConnec
 		INSERT INTO bank_connections (
 			id, provider, bank_compe, bank_account_id, midaz_account_alias,
 			mother_account_id, mother_account_alias, reconciliation_enabled,
-			reconciliation_receivables_account, matcher_context_id,
+			reconciliation_receivables_account,
 			consent_id, access_token, refresh_token, token_expires_at, status, created_at, updated_at
-		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
+		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
 		ON CONFLICT (id) DO UPDATE SET
 			access_token = EXCLUDED.access_token,
 			refresh_token = EXCLUDED.refresh_token,
@@ -47,14 +49,13 @@ func (r *Repository) SaveConnection(ctx context.Context, conn *domain.BankConnec
 			status = EXCLUDED.status,
 			reconciliation_enabled = EXCLUDED.reconciliation_enabled,
 			reconciliation_receivables_account = EXCLUDED.reconciliation_receivables_account,
-			matcher_context_id = EXCLUDED.matcher_context_id,
 			updated_at = EXCLUDED.updated_at;
 	`
 
 	_, err := r.db.ExecContext(ctx, query,
 		conn.ID, conn.Provider, conn.BankCompe, conn.BankAccountID, conn.MidazAccountAlias,
 		conn.MotherAccountID, conn.MotherAccountAlias, conn.ReconciliationEnabled,
-		conn.ReconciliationReceivablesAccount, conn.MatcherContextID,
+		conn.ReconciliationReceivablesAccount,
 		conn.ConsentID, conn.AccessToken, conn.RefreshToken, conn.TokenExpiresAt, conn.Status,
 		conn.CreatedAt, conn.UpdatedAt,
 	)
@@ -66,18 +67,18 @@ func (r *Repository) FindConnectionByID(ctx context.Context, id string) (*domain
 	query := `
 		SELECT id, provider, bank_compe, bank_account_id, midaz_account_alias,
 		       mother_account_id, mother_account_alias, reconciliation_enabled,
-		       reconciliation_receivables_account, matcher_context_id,
+		       reconciliation_receivables_account,
 		       consent_id, access_token, refresh_token, token_expires_at, status, created_at, updated_at
 		FROM bank_connections
 		WHERE id = $1;
 	`
 
 	var conn domain.BankConnection
-	var motherID, motherAlias, recAccount, matcherCtx sql.NullString
+	var motherID, motherAlias, recAccount sql.NullString
 
 	err := r.db.QueryRowContext(ctx, query, id).Scan(
 		&conn.ID, &conn.Provider, &conn.BankCompe, &conn.BankAccountID, &conn.MidazAccountAlias,
-		&motherID, &motherAlias, &conn.ReconciliationEnabled, &recAccount, &matcherCtx,
+		&motherID, &motherAlias, &conn.ReconciliationEnabled, &recAccount,
 		&conn.ConsentID, &conn.AccessToken, &conn.RefreshToken, &conn.TokenExpiresAt, &conn.Status,
 		&conn.CreatedAt, &conn.UpdatedAt,
 	)
@@ -96,9 +97,6 @@ func (r *Repository) FindConnectionByID(ctx context.Context, id string) (*domain
 	}
 	if recAccount.Valid {
 		conn.ReconciliationReceivablesAccount = recAccount.String
-	}
-	if matcherCtx.Valid {
-		conn.MatcherContextID = matcherCtx.String
 	}
 
 	return &conn, nil
@@ -109,7 +107,7 @@ func (r *Repository) FindConnectionByAccountID(ctx context.Context, accountID st
 	query := `
 		SELECT id, provider, bank_compe, bank_account_id, midaz_account_alias,
 		       mother_account_id, mother_account_alias, reconciliation_enabled,
-		       reconciliation_receivables_account, matcher_context_id,
+		       reconciliation_receivables_account,
 		       consent_id, access_token, refresh_token, token_expires_at, status, created_at, updated_at
 		FROM bank_connections
 		WHERE bank_account_id = $1 OR id = $1
@@ -117,11 +115,11 @@ func (r *Repository) FindConnectionByAccountID(ctx context.Context, accountID st
 	`
 
 	var conn domain.BankConnection
-	var motherID, motherAlias, recAccount, matcherCtx sql.NullString
+	var motherID, motherAlias, recAccount sql.NullString
 
 	err := r.db.QueryRowContext(ctx, query, accountID).Scan(
 		&conn.ID, &conn.Provider, &conn.BankCompe, &conn.BankAccountID, &conn.MidazAccountAlias,
-		&motherID, &motherAlias, &conn.ReconciliationEnabled, &recAccount, &matcherCtx,
+		&motherID, &motherAlias, &conn.ReconciliationEnabled, &recAccount,
 		&conn.ConsentID, &conn.AccessToken, &conn.RefreshToken, &conn.TokenExpiresAt, &conn.Status,
 		&conn.CreatedAt, &conn.UpdatedAt,
 	)
@@ -140,9 +138,6 @@ func (r *Repository) FindConnectionByAccountID(ctx context.Context, accountID st
 	}
 	if recAccount.Valid {
 		conn.ReconciliationReceivablesAccount = recAccount.String
-	}
-	if matcherCtx.Valid {
-		conn.MatcherContextID = matcherCtx.String
 	}
 
 	return &conn, nil
@@ -164,7 +159,7 @@ func (r *Repository) ListActiveConnections(ctx context.Context) ([]domain.BankCo
 	query := `
 		SELECT id, provider, bank_compe, bank_account_id, midaz_account_alias,
 		       mother_account_id, mother_account_alias, reconciliation_enabled,
-		       reconciliation_receivables_account, matcher_context_id,
+		       reconciliation_receivables_account,
 		       consent_id, access_token, refresh_token, token_expires_at, status, created_at, updated_at
 		FROM bank_connections
 		WHERE status = 'ACTIVE';
@@ -179,11 +174,11 @@ func (r *Repository) ListActiveConnections(ctx context.Context) ([]domain.BankCo
 	var connections []domain.BankConnection
 	for rows.Next() {
 		var conn domain.BankConnection
-		var motherID, motherAlias, recAccount, matcherCtx sql.NullString
+		var motherID, motherAlias, recAccount sql.NullString
 
 		if err := rows.Scan(
 			&conn.ID, &conn.Provider, &conn.BankCompe, &conn.BankAccountID, &conn.MidazAccountAlias,
-			&motherID, &motherAlias, &conn.ReconciliationEnabled, &recAccount, &matcherCtx,
+			&motherID, &motherAlias, &conn.ReconciliationEnabled, &recAccount,
 			&conn.ConsentID, &conn.AccessToken, &conn.RefreshToken, &conn.TokenExpiresAt, &conn.Status,
 			&conn.CreatedAt, &conn.UpdatedAt,
 		); err != nil {
@@ -198,9 +193,6 @@ func (r *Repository) ListActiveConnections(ctx context.Context) ([]domain.BankCo
 		}
 		if recAccount.Valid {
 			conn.ReconciliationReceivablesAccount = recAccount.String
-		}
-		if matcherCtx.Valid {
-			conn.MatcherContextID = matcherCtx.String
 		}
 
 		connections = append(connections, conn)
@@ -286,7 +278,8 @@ func (r *Repository) IsTransactionProcessed(ctx context.Context, bankTxID string
 	return exists, err
 }
 
-// RecordProcessedTransaction persists an ingested transaction ID for deduplication.
+// RecordProcessedTransaction persists an ingested bank line for deduplication. Lines held for
+// reconciliation are stored with status AWAITING_RECONCILIATION and their full payload.
 func (r *Repository) RecordProcessedTransaction(ctx context.Context, tx *domain.ProcessedTransaction) error {
 	if tx.ID == "" {
 		tx.ID = uuid.New().String()
@@ -294,20 +287,187 @@ func (r *Repository) RecordProcessedTransaction(ctx context.Context, tx *domain.
 	if tx.SyncedAt.IsZero() {
 		tx.SyncedAt = time.Now().UTC()
 	}
+	if tx.Status == "" {
+		tx.Status = domain.TxStatusPostedDirect
+	}
+
+	var payload []byte
+	if tx.Transaction != nil {
+		b, err := json.Marshal(tx.Transaction)
+		if err != nil {
+			return fmt.Errorf("failed to encode bank transaction payload: %w", err)
+		}
+		payload = b
+	}
+
+	var bookingDate sql.NullTime
+	if !tx.BookingDate.IsZero() {
+		bookingDate = sql.NullTime{Time: tx.BookingDate, Valid: true}
+	}
 
 	query := `
 		INSERT INTO processed_transactions (
-			id, connection_id, bank_transaction_id, midaz_transaction_code, amount, credit_debit, synced_at
-		) VALUES ($1, $2, $3, $4, $5, $6, $7)
+			id, connection_id, bank_transaction_id, midaz_transaction_code, amount, credit_debit,
+			status, source_account_alias, booking_date, transaction_payload, synced_at, resolved_at
+		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
 		ON CONFLICT (bank_transaction_id) DO NOTHING;
 	`
 
-	amountFloat, _ := tx.Amount.Float64()
+	var resolvedAt sql.NullTime
+	if tx.ResolvedAt != nil {
+		resolvedAt = sql.NullTime{Time: *tx.ResolvedAt, Valid: true}
+	}
 
 	_, err := r.db.ExecContext(ctx, query,
-		tx.ID, tx.ConnectionID, tx.BankTransactionID, tx.MidazTransactionCode, amountFloat, tx.CreditDebit, tx.SyncedAt,
+		tx.ID, tx.ConnectionID, tx.BankTransactionID, nullIfEmpty(tx.MidazTransactionCode), tx.Amount.String(), tx.CreditDebit,
+		tx.Status, nullIfEmpty(tx.SourceAccountAlias), bookingDate, nullJSON(payload), tx.SyncedAt, resolvedAt,
 	)
 	return err
+}
+
+const processedTxColumns = `id, connection_id, bank_transaction_id, midaz_transaction_code, amount, credit_debit,
+		       status, source_account_alias, booking_date, transaction_payload, synced_at, resolved_at`
+
+type rowScanner interface {
+	Scan(dest ...any) error
+}
+
+func scanProcessedTransaction(row rowScanner) (*domain.ProcessedTransaction, error) {
+	var tx domain.ProcessedTransaction
+	var midazCode, sourceAlias sql.NullString
+	var amount string
+	var bookingDate, resolvedAt sql.NullTime
+	var payload []byte
+
+	if err := row.Scan(
+		&tx.ID, &tx.ConnectionID, &tx.BankTransactionID, &midazCode, &amount, &tx.CreditDebit,
+		&tx.Status, &sourceAlias, &bookingDate, &payload, &tx.SyncedAt, &resolvedAt,
+	); err != nil {
+		return nil, err
+	}
+
+	tx.MidazTransactionCode = midazCode.String
+	tx.SourceAccountAlias = sourceAlias.String
+	if d, err := decimal.NewFromString(amount); err == nil {
+		tx.Amount = d
+	}
+	if bookingDate.Valid {
+		tx.BookingDate = bookingDate.Time
+	}
+	if resolvedAt.Valid {
+		t := resolvedAt.Time
+		tx.ResolvedAt = &t
+	}
+	if len(payload) > 0 {
+		var bankTx domain.BankTransaction
+		if err := json.Unmarshal(payload, &bankTx); err != nil {
+			return nil, fmt.Errorf("failed to decode bank transaction payload for %s: %w", tx.BankTransactionID, err)
+		}
+		tx.Transaction = &bankTx
+	}
+
+	return &tx, nil
+}
+
+// FindProcessedTransaction returns the stored bank line, or nil when it was never ingested.
+func (r *Repository) FindProcessedTransaction(ctx context.Context, bankTxID string) (*domain.ProcessedTransaction, error) {
+	query := `SELECT ` + processedTxColumns + ` FROM processed_transactions WHERE bank_transaction_id = $1;`
+
+	tx, err := scanProcessedTransaction(r.db.QueryRowContext(ctx, query, bankTxID))
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return tx, nil
+}
+
+// ListAwaitingReconciliation lists bank lines held until the external reconciler decides their source.
+func (r *Repository) ListAwaitingReconciliation(ctx context.Context, filter domain.HeldTransactionFilter) ([]domain.ProcessedTransaction, error) {
+	limit := filter.Limit
+	if limit <= 0 || limit > 500 {
+		limit = 100
+	}
+	offset := filter.Offset
+	if offset < 0 {
+		offset = 0
+	}
+
+	args := []any{domain.TxStatusAwaitingReconciliation}
+	where := "status = $1"
+	if filter.ConnectionID != "" {
+		args = append(args, filter.ConnectionID)
+		where += fmt.Sprintf(" AND connection_id = $%d", len(args))
+	}
+	args = append(args, limit, offset)
+
+	query := fmt.Sprintf(`SELECT %s FROM processed_transactions WHERE %s
+		ORDER BY booking_date ASC NULLS LAST, synced_at ASC
+		LIMIT $%d OFFSET $%d;`, processedTxColumns, where, len(args)-1, len(args))
+
+	rows, err := r.db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	items := make([]domain.ProcessedTransaction, 0)
+	for rows.Next() {
+		tx, err := scanProcessedTransaction(rows)
+		if err != nil {
+			return nil, err
+		}
+		items = append(items, *tx)
+	}
+	return items, rows.Err()
+}
+
+// ClaimHeldTransaction atomically moves a held line to POSTING so only one caller can post it.
+func (r *Repository) ClaimHeldTransaction(ctx context.Context, bankTxID string) (bool, error) {
+	res, err := r.db.ExecContext(ctx,
+		`UPDATE processed_transactions SET status = $2 WHERE bank_transaction_id = $1 AND status = $3;`,
+		bankTxID, domain.TxStatusPosting, domain.TxStatusAwaitingReconciliation)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n == 1, err
+}
+
+// UnclaimHeldTransaction returns a line to AWAITING_RECONCILIATION after a failed post.
+func (r *Repository) UnclaimHeldTransaction(ctx context.Context, bankTxID string) error {
+	_, err := r.db.ExecContext(ctx,
+		`UPDATE processed_transactions SET status = $2 WHERE bank_transaction_id = $1 AND status = $3;`,
+		bankTxID, domain.TxStatusAwaitingReconciliation, domain.TxStatusPosting)
+	return err
+}
+
+// ResolveHeldTransaction stores the final status of a held (or claimed) line.
+func (r *Repository) ResolveHeldTransaction(ctx context.Context, bankTxID, status, midazTxCode, sourceAccountAlias string) (bool, error) {
+	res, err := r.db.ExecContext(ctx, `
+		UPDATE processed_transactions
+		SET status = $2, midaz_transaction_code = $3, source_account_alias = $4, resolved_at = $5
+		WHERE bank_transaction_id = $1 AND status IN ($6, $7);`,
+		bankTxID, status, nullIfEmpty(midazTxCode), nullIfEmpty(sourceAccountAlias), time.Now().UTC(),
+		domain.TxStatusAwaitingReconciliation, domain.TxStatusPosting)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n == 1, err
+}
+
+func nullIfEmpty(s string) sql.NullString {
+	return sql.NullString{String: s, Valid: s != ""}
+}
+
+// nullJSON sends JSON as text so PostgreSQL can cast it into a JSONB column.
+func nullJSON(b []byte) any {
+	if len(b) == 0 {
+		return nil
+	}
+	return string(b)
 }
 
 // ConnectPostgres connects to PostgreSQL and validates connectivity.

@@ -233,3 +233,43 @@ func TestSyncWorkerDeduplication(t *testing.T) {
 	// Midaz should NOT have been called because transaction is already marked as processed
 	assert.Equal(t, 0, midazServerCalls)
 }
+
+// TestSyncWorkerHoldsCreditsWhenReconciliationEnabled: deposits on a reconciliation-enabled
+// connection must not be posted to Midaz before the reconciler decides their source.
+func TestSyncWorkerHoldsCreditsWhenReconciliationEnabled(t *testing.T) {
+	midazServerCalls := 0
+	midazServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		midazServerCalls++
+		w.WriteHeader(http.StatusCreated)
+	}))
+	defer midazServer.Close()
+
+	cfg := &bootstrap.Config{MidazTransactionURL: midazServer.URL}
+
+	storage := newMockStorageRepo()
+	_ = storage.SaveConnection(context.Background(), &domain.BankConnection{
+		ID:                    "conn-rec",
+		BankAccountID:         "acc-rec",
+		MidazAccountAlias:     "@loja/checking",
+		ReconciliationEnabled: true,
+		Status:                "ACTIVE",
+	})
+
+	amount, _ := decimal.NewFromString("97.00")
+	provider := &mockWorkerProvider{txs: []domain.BankTransaction{
+		{ID: "TX-DEPOSIT", Amount: amount, CreditDebitType: domain.CreditDebitCredit, BookingDateTime: time.Now().UTC()},
+		{ID: "TX-PAYMENT", Amount: amount, CreditDebitType: domain.CreditDebitDebit, BookingDateTime: time.Now().UTC()},
+	}}
+
+	worker := NewSyncWorker(cfg, storage, provider, midaz.NewMidazClient(cfg), &libLog.NoneLogger{})
+	worker.runSyncCycle(context.Background())
+
+	assert.Equal(t, 1, midazServerCalls, "only the debit is posted; the deposit waits for reconciliation")
+	assert.Len(t, storage.recordedTxs, 2)
+	statuses := map[string]string{}
+	for _, tx := range storage.recordedTxs {
+		statuses[tx.BankTransactionID] = tx.Status
+	}
+	assert.Equal(t, domain.TxStatusAwaitingReconciliation, statuses["TX-DEPOSIT"])
+	assert.Equal(t, domain.TxStatusPostedDirect, statuses["TX-PAYMENT"])
+}
