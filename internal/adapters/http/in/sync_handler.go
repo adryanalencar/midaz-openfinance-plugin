@@ -44,10 +44,10 @@ func parseOptionalDate(raw string) (time.Time, error) {
 
 // TriggerSyncRequest represents the body of a manual sync trigger.
 type TriggerSyncRequest struct {
-	BankAccountID          string `json:"bank_account_id"`
+	BankAccountID           string `json:"bank_account_id"`
 	TargetMidazAccountAlias string `json:"target_midaz_account_alias"`
-	FromDate               string `json:"from_date,omitempty"`
-	ToDate                 string `json:"to_date,omitempty"`
+	FromDate                string `json:"from_date,omitempty"`
+	ToDate                  string `json:"to_date,omitempty"`
 }
 
 // TriggerSync accepts manual sync trigger requests.
@@ -81,8 +81,8 @@ func (h *SyncHandler) TriggerSync(c *fiber.Ctx) error {
 	input := command.SyncTransactionsInput{
 		BankAccountID:           req.BankAccountID,
 		TargetMidazAccountAlias: req.TargetMidazAccountAlias,
-		FromDate:               fromDate,
-		ToDate:                 toDate,
+		FromDate:                fromDate,
+		ToDate:                  toDate,
 	}
 
 	// Trigger execution (can be run in background worker goroutine or synchronously)
