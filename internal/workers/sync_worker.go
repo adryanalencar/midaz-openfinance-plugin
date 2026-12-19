@@ -8,6 +8,7 @@ import (
 	"github.com/LerianStudio/midaz-plugin-openfinance/internal/adapters/http/out/midaz"
 	"github.com/LerianStudio/midaz-plugin-openfinance/internal/bootstrap"
 	"github.com/LerianStudio/midaz-plugin-openfinance/internal/domain"
+	"github.com/LerianStudio/midaz-plugin-openfinance/internal/services/command"
 )
 
 // SyncWorker continuously monitors active bank connections and imports transactions into Midaz.
@@ -117,9 +118,12 @@ func (w *SyncWorker) syncConnection(ctx context.Context, conn domain.BankConnect
 		fromDate = now.AddDate(0, -3, 0)
 	}
 
+	ingestor := command.NewTransactionIngestor(w.storageRepo, w.midazClient)
+
 	currentPage := 1
 	pageSize := 100
 	totalProcessed := 0
+	totalHeld := 0
 	latestBookingDate := fromDate
 	checkpointStatus := "SUCCESS"
 
@@ -136,36 +140,19 @@ func (w *SyncWorker) syncConnection(ctx context.Context, conn domain.BankConnect
 		}
 
 		for _, tx := range page.Transactions {
-			// 1. Check idempotency deduplication in local storage
-			alreadyProcessed, checkErr := w.storageRepo.IsTransactionProcessed(ctx, tx.ID)
-			if checkErr != nil {
-				// Keep previous behavior (attempt the idempotent post), but record the failure.
-				w.logger.Errorf("Failed to check deduplication for transaction %s: %v", tx.ID, checkErr)
+			// Dedup, then post directly or hold for reconciliation (credits on reconciliation-enabled connections)
+			outcome, ingestErr := ingestor.Ingest(ctx, &conn, tx)
+			if ingestErr != nil {
+				w.logger.Errorf("Failed to ingest transaction %s: %v", tx.ID, ingestErr)
 			}
-			if checkErr == nil && alreadyProcessed {
-				continue // Skip previously recorded transaction
-			}
-
-			// 2. Post balanced double-entry transaction to Midaz
-			postErr := w.midazClient.PostDoubleEntryTransaction(ctx, tx, conn.MidazAccountAlias)
-			if postErr != nil {
-				w.logger.Errorf("Failed to post transaction %s to Midaz: %v", tx.ID, postErr)
+			switch outcome {
+			case command.IngestPosted:
+				totalProcessed++
+			case command.IngestHeld:
+				totalHeld++
+			default:
 				continue
 			}
-
-			// 3. Mark transaction as processed
-			if recErr := w.storageRepo.RecordProcessedTransaction(ctx, &domain.ProcessedTransaction{
-				ConnectionID:         conn.ID,
-				BankTransactionID:    tx.ID,
-				MidazTransactionCode: midaz.TransactionCode(tx),
-				Amount:               tx.Amount,
-				CreditDebit:          string(tx.CreditDebitType),
-				SyncedAt:             now,
-			}); recErr != nil {
-				w.logger.Errorf("Posted transaction %s to Midaz but failed recording it as processed: %v", tx.ID, recErr)
-			}
-
-			totalProcessed++
 			if tx.BookingDateTime.After(latestBookingDate) {
 				latestBookingDate = tx.BookingDateTime
 			}
@@ -182,11 +169,11 @@ func (w *SyncWorker) syncConnection(ctx context.Context, conn domain.BankConnect
 		ConnectionID:    conn.ID,
 		LastBookingDate: latestBookingDate,
 		Status:          checkpointStatus,
-		RecordsSynced:   totalProcessed,
+		RecordsSynced:   totalProcessed + totalHeld,
 		LastSyncedAt:    now,
 	}); err != nil {
 		w.logger.Errorf("Failed to save sync checkpoint for connection %s: %v", conn.ID, err)
 	}
 
-	w.logger.Infof("Finished sync for connection %s: %d new transaction(s) posted to Midaz", conn.ID, totalProcessed)
+	w.logger.Infof("Finished sync for connection %s: %d new transaction(s) posted to Midaz, %d held awaiting reconciliation", conn.ID, totalProcessed, totalHeld)
 }
