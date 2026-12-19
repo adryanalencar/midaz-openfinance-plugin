@@ -1,4 +1,4 @@
--- 000004_hold_transactions_for_reconciliation.down.sql
+-- 000005_hold_transactions_for_reconciliation.down.sql
 
 ALTER TABLE bank_connections
 ADD COLUMN IF NOT EXISTS matcher_context_id VARCHAR(150);
