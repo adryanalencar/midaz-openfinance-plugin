@@ -75,7 +75,7 @@ func main() {
 	}
 
 	// 8. Initialize CQRS Application Services
-	syncTransactionsCmd := command.NewSyncTransactionsUseCase(provider, midazClient)
+	syncTransactionsCmd := command.NewSyncTransactionsUseCase(provider, midazClient, storageRepo)
 	getSyncStatusQuery := query.NewGetSyncStatusUseCase(provider.GetName())
 
 	// 9. Setup Background Autonomous Sync Worker

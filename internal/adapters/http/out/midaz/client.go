@@ -4,8 +4,11 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -13,6 +16,38 @@ import (
 	"github.com/LerianStudio/midaz-plugin-openfinance/internal/domain"
 	"github.com/shopspring/decimal"
 )
+
+const (
+	// HeaderIdempotencyKey is the header Midaz (lib-commons constants.IdempotencyKey) reads on
+	// POST /transactions/* to deduplicate transaction creation.
+	HeaderIdempotencyKey = "X-Idempotency"
+	// HeaderIdempotencyTTL sets, in seconds, how long Midaz keeps the idempotency key in Redis.
+	HeaderIdempotencyTTL = "X-TTL"
+	// HeaderIdempotencyReplayed is set to "true" by Midaz when the response is a replay of a
+	// transaction previously created with the same idempotency key.
+	HeaderIdempotencyReplayed = "X-Idempotency-Replayed"
+
+	// DefaultMidazIdempotencyTTLSeconds is used when the config does not set a TTL (24h).
+	DefaultMidazIdempotencyTTLSeconds = 86400
+)
+
+// ErrIdempotencyKeyInUse is returned when Midaz answers 409 (error 0084) for our idempotency key.
+// In Midaz v3 this means the key is locked but holds no stored transaction: either the first
+// request is still in flight, or it failed before being persisted and the key will only be
+// released when its TTL expires. In both cases the transaction must NOT be treated as posted.
+var ErrIdempotencyKeyInUse = errors.New("midaz: idempotency key already in use (request in flight or previous attempt failed)")
+
+// TransactionIdempotencyKey returns the deterministic X-Idempotency key for a bank transaction.
+// The same Open Finance transaction always yields the same key, whichever path posts it
+// (background worker, manual sync or Pluggy webhook).
+func TransactionIdempotencyKey(tx domain.BankTransaction) string {
+	return "ofp:" + tx.ID
+}
+
+// TransactionCode returns the Midaz transaction code used for a bank transaction.
+func TransactionCode(tx domain.BankTransaction) string {
+	return "OFP-" + tx.ID
+}
 
 // Client handles communication with the Midaz Onboarding and Transaction APIs.
 type Client struct {
@@ -169,7 +204,7 @@ func (c *Client) PostDoubleEntryTransaction(ctx context.Context, tx domain.BankT
 	payload := map[string]any{
 		"chartOfAccountsGroupName": "OPEN_FINANCE_SYNC",
 		"description":              tx.Description,
-		"code":                     fmt.Sprintf("OFP-%s", tx.ID),
+		"code":                     TransactionCode(tx),
 		"metadata": map[string]any{
 			"provider":            c.cfg.Provider,
 			"open_finance_tx_id":  tx.ID,
@@ -216,6 +251,7 @@ func (c *Client) PostDoubleEntryTransaction(ctx context.Context, tx domain.BankT
 		return err
 	}
 	c.setHeaders(req)
+	c.setIdempotencyHeaders(req, TransactionIdempotencyKey(tx))
 
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
@@ -223,9 +259,12 @@ func (c *Client) PostDoubleEntryTransaction(ctx context.Context, tx domain.BankT
 	}
 	defer resp.Body.Close()
 
+	// Midaz does not enforce uniqueness on "code"; deduplication relies on X-Idempotency.
+	// A replay of an already created transaction comes back as 201 with
+	// X-Idempotency-Replayed: true, so it is handled as a success below.
 	if resp.StatusCode == http.StatusConflict {
-		// Already ingested in Midaz (idempotent)
-		return nil
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		return fmt.Errorf("%w: key %s: %s", ErrIdempotencyKeyInUse, TransactionIdempotencyKey(tx), strings.TrimSpace(string(body)))
 	}
 
 	if resp.StatusCode != http.StatusCreated && resp.StatusCode != http.StatusOK {
@@ -233,6 +272,15 @@ func (c *Client) PostDoubleEntryTransaction(ctx context.Context, tx domain.BankT
 	}
 
 	return nil
+}
+
+func (c *Client) setIdempotencyHeaders(req *http.Request, key string) {
+	ttl := c.cfg.MidazIdempotencyTTLSeconds
+	if ttl <= 0 {
+		ttl = DefaultMidazIdempotencyTTLSeconds
+	}
+	req.Header.Set(HeaderIdempotencyKey, key)
+	req.Header.Set(HeaderIdempotencyTTL, strconv.Itoa(ttl))
 }
 
 func (c *Client) setHeaders(req *http.Request) {
