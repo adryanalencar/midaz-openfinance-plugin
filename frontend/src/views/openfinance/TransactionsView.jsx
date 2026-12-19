@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 
 // @mui
 import Box from '@mui/material/Box';
@@ -8,8 +8,11 @@ import TextField from '@mui/material/TextField';
 import InputAdornment from '@mui/material/InputAdornment';
 
 // @project
-import { BentoCard, StatusBadge } from '@/components/alignly';
-import { openfinanceApi } from '@/api/openfinanceApi';
+import { BentoCard } from '@/components/alignly';
+import DataState from '@/components/DataState';
+import TransactionRow from '@/components/TransactionRow';
+import { openfinanceApi, API_BASE_URL } from '@/api/openfinanceApi';
+import { describeApiError } from '@/api/apiError';
 
 // @assets
 import { IconSearch } from '@tabler/icons-react';
@@ -18,19 +21,29 @@ import { IconSearch } from '@tabler/icons-react';
 
 export default function TransactionsView() {
   const [transactions, setTransactions] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState(null);
   const [searchQuery, setSearchQuery] = useState('');
 
-  useEffect(() => {
-    openfinanceApi.getTransactions().then(setTransactions);
+  const loadTransactions = useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      setTransactions(await openfinanceApi.getTransactions());
+    } catch (err) {
+      setTransactions([]);
+      setError(describeApiError(err, API_BASE_URL));
+    } finally {
+      setLoading(false);
+    }
   }, []);
 
-  const filtered = transactions.filter((t) =>
-    t.description.toLowerCase().includes(searchQuery.toLowerCase()) ||
-    t.bank.toLowerCase().includes(searchQuery.toLowerCase())
-  );
+  useEffect(() => {
+    loadTransactions();
+  }, [loadTransactions]);
 
-  const formatCurrency = (val) =>
-    new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(val);
+  const q = searchQuery.toLowerCase();
+  const filtered = transactions.filter((t) => !q || t.description.toLowerCase().includes(q) || t.bank.toLowerCase().includes(q));
 
   return (
     <Box sx={{ pb: 6 }}>
@@ -78,78 +91,24 @@ export default function TransactionsView() {
 
       {/* Main Table Bento Card */}
       <BentoCard variant="white" sx={{ p: 3 }}>
-        <Stack spacing={1.5}>
-          {filtered.map((tx) => (
-            <Box
-              key={tx.id}
-              sx={{
-                display: 'flex',
-                flexDirection: { xs: 'column', md: 'row' },
-                alignItems: { xs: 'flex-start', md: 'center' },
-                justifyContent: 'space-between',
-                p: 2,
-                borderRadius: '16px',
-                bgcolor: '#FFFFFF',
-                border: '1px solid #E8E8E8',
-                gap: 2,
-                transition: 'all 0.15s ease',
-                '&:hover': {
-                  borderColor: '#D0D0D0',
-                  boxShadow: '0 4px 16px rgba(0, 0, 0, 0.04)'
-                }
-              }}
-            >
-              <Stack direction="row" spacing={2} alignItems="center">
-                <Box
-                  sx={{
-                    width: 44,
-                    height: 44,
-                    borderRadius: '12px',
-                    bgcolor: tx.type === 'CREDIT' ? '#F0FD63' : '#1D1D1D',
-                    color: tx.type === 'CREDIT' ? '#1D1D1D' : '#FFFFFF',
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                    fontWeight: 700,
-                    fontSize: '12px',
-                    flexShrink: 0
-                  }}
-                >
-                  {tx.bank.slice(0, 3).toUpperCase()}
-                </Box>
-                <Box>
-                  <Typography sx={{ fontWeight: 700, fontSize: '13px', color: '#1D1D1D' }}>
-                    {tx.description}
-                  </Typography>
-                  <Typography sx={{ fontSize: '11px', color: '#919EAB', mt: 0.25 }}>
-                    {tx.bank} • {tx.booking_date}
-                  </Typography>
-                </Box>
-              </Stack>
-
-              <Box sx={{ textAlign: { xs: 'left', md: 'right' } }}>
-                <Typography
-                  sx={{
-                    fontWeight: 700,
-                    fontSize: '14px',
-                    color: tx.amount > 0 ? '#15803d' : '#1D1D1D'
-                  }}
-                >
-                  {formatCurrency(tx.amount)}
-                </Typography>
-                <Typography sx={{ fontSize: '11px', color: '#919EAB' }}>
-                  {tx.type === 'CREDIT' ? 'Crédito em Conta' : 'Débito'}
-                </Typography>
-              </Box>
-
-              <Box sx={{ alignSelf: { xs: 'flex-start', md: 'center' } }}>
-                <StatusBadge variant={tx.reconciliation_flag ? 'lime' : 'neutral'}>
-                  {tx.reconciliation_flag ? 'Venda de Cartão Conciliada' : 'Depósito em Conta Corrente'}
-                </StatusBadge>
-              </Box>
-            </Box>
-          ))}
-        </Stack>
+        <DataState
+          loading={loading}
+          error={error}
+          empty={filtered.length === 0}
+          onRetry={loadTransactions}
+          emptyTitle={transactions.length === 0 ? 'Nenhuma movimentação sincronizada' : 'Nenhuma movimentação encontrada'}
+          emptyDescription={
+            transactions.length === 0
+              ? 'O extrato aparece aqui depois da primeira sincronização de uma conta bancária.'
+              : 'Ajuste a busca para ver outras movimentações.'
+          }
+        >
+          <Stack spacing={1.5}>
+            {filtered.map((tx) => (
+              <TransactionRow key={tx.id} tx={tx} />
+            ))}
+          </Stack>
+        </DataState>
       </BentoCard>
     </Box>
   );
