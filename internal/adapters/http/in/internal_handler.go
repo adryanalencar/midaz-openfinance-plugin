@@ -49,7 +49,7 @@ func (h *InternalHandler) MarkProcessed(c *fiber.Ctx) error {
 	}
 
 	// Idempotently record into processed_transactions
-	_ = h.storageRepo.RecordProcessedTransaction(c.Context(), &domain.ProcessedTransaction{
+	if err := h.storageRepo.RecordProcessedTransaction(c.Context(), &domain.ProcessedTransaction{
 		ConnectionID:         req.ConnectionID,
 		BankTransactionID:    req.BankTransactionID,
 		MidazTransactionCode: req.MidazTransactionCode,
@@ -57,7 +57,13 @@ func (h *InternalHandler) MarkProcessed(c *fiber.Ctx) error {
 		CreditDebit:          req.CreditDebit,
 		Status:               req.Status,
 		SyncedAt:             time.Now().UTC(),
-	})
+	}); err != nil {
+		// Must not answer "recorded": the caller relies on this to know the deposit won't be posted again.
+		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{
+			"error":             "failed to record processed transaction: " + err.Error(),
+			"bankTransactionId": req.BankTransactionID,
+		})
+	}
 
 	return c.Status(fiber.StatusOK).JSON(fiber.Map{
 		"status":            "recorded",

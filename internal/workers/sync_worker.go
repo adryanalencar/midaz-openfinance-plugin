@@ -121,11 +121,13 @@ func (w *SyncWorker) syncConnection(ctx context.Context, conn domain.BankConnect
 	pageSize := 100
 	totalProcessed := 0
 	latestBookingDate := fromDate
+	checkpointStatus := "SUCCESS"
 
 	for {
 		page, err := w.provider.FetchTransactions(ctx, conn.BankAccountID, fromDate, now, currentPage, pageSize)
 		if err != nil {
 			w.logger.Errorf("Provider error fetching transactions for %s: %v", conn.BankAccountID, err)
+			checkpointStatus = "FAILED"
 			break
 		}
 
@@ -136,6 +138,10 @@ func (w *SyncWorker) syncConnection(ctx context.Context, conn domain.BankConnect
 		for _, tx := range page.Transactions {
 			// 1. Check idempotency deduplication in local storage
 			alreadyProcessed, checkErr := w.storageRepo.IsTransactionProcessed(ctx, tx.ID)
+			if checkErr != nil {
+				// Keep previous behavior (attempt the idempotent post), but record the failure.
+				w.logger.Errorf("Failed to check deduplication for transaction %s: %v", tx.ID, checkErr)
+			}
 			if checkErr == nil && alreadyProcessed {
 				continue // Skip previously recorded transaction
 			}
@@ -148,14 +154,16 @@ func (w *SyncWorker) syncConnection(ctx context.Context, conn domain.BankConnect
 			}
 
 			// 3. Mark transaction as processed
-			_ = w.storageRepo.RecordProcessedTransaction(ctx, &domain.ProcessedTransaction{
+			if recErr := w.storageRepo.RecordProcessedTransaction(ctx, &domain.ProcessedTransaction{
 				ConnectionID:         conn.ID,
 				BankTransactionID:    tx.ID,
 				MidazTransactionCode: "OFP-" + tx.ID,
 				Amount:               tx.Amount,
 				CreditDebit:          string(tx.CreditDebitType),
 				SyncedAt:             now,
-			})
+			}); recErr != nil {
+				w.logger.Errorf("Posted transaction %s to Midaz but failed recording it as processed: %v", tx.ID, recErr)
+			}
 
 			totalProcessed++
 			if tx.BookingDateTime.After(latestBookingDate) {
@@ -170,13 +178,15 @@ func (w *SyncWorker) syncConnection(ctx context.Context, conn domain.BankConnect
 	}
 
 	// Update checkpoint
-	_ = w.storageRepo.SaveCheckpoint(ctx, &domain.SyncCheckpoint{
+	if err := w.storageRepo.SaveCheckpoint(ctx, &domain.SyncCheckpoint{
 		ConnectionID:    conn.ID,
 		LastBookingDate: latestBookingDate,
-		Status:          "SUCCESS",
+		Status:          checkpointStatus,
 		RecordsSynced:   totalProcessed,
 		LastSyncedAt:    now,
-	})
+	}); err != nil {
+		w.logger.Errorf("Failed to save sync checkpoint for connection %s: %v", conn.ID, err)
+	}
 
 	w.logger.Infof("Finished sync for connection %s: %d new transaction(s) posted to Midaz", conn.ID, totalProcessed)
 }
