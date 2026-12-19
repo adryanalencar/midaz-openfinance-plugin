@@ -71,13 +71,7 @@ func main() {
 	// 6. Initialize Midaz API Client
 	midazClient := midaz.NewMidazClient(cfg)
 
-	// 7. Bootstrap: Ensure dedicated clearing account exists (@external/BRL:openfinance)
-	ensureClearingAccount := command.NewEnsureExternalAccountUseCase(midazClient)
-	if err := ensureClearingAccount.Execute(context.Background()); err != nil {
-		logger.Warnf("Clearing account verification deferred: %v", err)
-	} else {
-		logger.Infof("Verified @external clearing account: %s", cfg.MidazClearingAccountAlias)
-	}
+	// 7. External counterpart: always @external/BRL, auto-created by Midaz (never provisioned here).
 
 	// 8. Initialize CQRS Application Services
 	syncTransactionsCmd := command.NewSyncTransactionsUseCase(provider, midazClient, storageRepo)
@@ -109,8 +103,7 @@ func main() {
 	manifestHandler := httpIn.NewManifestHandler(cfg)
 	syncHandler := httpIn.NewSyncHandler(syncTransactionsCmd, getSyncStatusQuery).WithLogger(logger)
 	internalHandler := httpIn.NewInternalHandler(storageRepo).WithToken(cfg.InternalAPIToken)
-	externalHandler := httpIn.NewExternalHandler(midazClient)
-	router := httpIn.NewRouter(manifestHandler, syncHandler, webhookHandler, pluggyHandler, internalHandler, externalHandler)
+	router := httpIn.NewRouter(manifestHandler, syncHandler, webhookHandler, pluggyHandler, internalHandler)
 
 	// 11. Start Service with graceful shutdown
 	service := &bootstrap.Service{

@@ -42,7 +42,7 @@ The plugin supports dual operational modes:
 ## Core Capabilities
 
 - **Strict V1 Scope (Read-Only Mirroring):** Focuses entirely on bank statement line mirroring and continuous ledger synchronization. No payment initiation risk in V1.
-- **Double-Entry Balance Guarantees:** Every bank deposit or withdrawal is balanced against a dedicated external clearing account (`@external/BRL:openfinance`).
+- **Double-Entry Balance Guarantees:** Every bank deposit or withdrawal is balanced against a dedicated external clearing account (`@external/BRL`).
 - **Card Receivables Cross-Reconciliation:** Native inter-plugin protocol with `midaz-plugin-receivables` and **Matcher 6**. Accounts flagged with `reconciliation_enabled: true` coordinate card acquirer deposits to be settled from accrued receivables wallets rather than external clearing, eliminating the double-credit hazard.
 - **Multi-Tenant Mother Account Hierarchy:** Supports structuring mirrored bank accounts as direct subaccounts under a merchant's Master CNPJ profile (`parentAccountId = mother_account_id`), mapped 1:1 to dedicated Matcher 6 tenants.
 - **Mathematical Decimal Precision:** Zero floating-point rounding errors. Uses fixed-point scaling (`shopspring/decimal`) converted to integer amounts with `scale: 2`.
@@ -61,19 +61,19 @@ In financial accounting with Midaz, all transactions must satisfy the fundamenta
 $$\sum \text{Debits} = \sum \text{Credits}$$
 
 To reflect real-world bank statements where money enters or leaves the banking institution, the plugin provisions a dedicated clearing account:
-* **Account Alias:** `@external/BRL:openfinance`
+* **Account Alias:** `@external/BRL`
 * **Account Type:** `external` *(allows negative liability balances representing external liquidity)*
 
 ```mermaid
 flowchart LR
     subgraph Inflow["Bank Inflow (CREDITO - Deposit / Pix In)"]
         direction LR
-        ExtIn["@external/BRL:openfinance\n(Source - Debit)"] -->|Amount: R$ 1.500,00| MidazIn["@user/checking_account\n(Destination - Credit)"]
+        ExtIn["@external/BRL\n(Source - Debit)"] -->|Amount: R$ 1.500,00| MidazIn["@user_checking_account\n(Destination - Credit)"]
     end
 
     subgraph Outflow["Bank Outflow (DEBITO - Payment / Pix Out)"]
         direction LR
-        MidazOut["@user/checking_account\n(Source - Debit)"] -->|Amount: R$ 250,00| ExtOut["@external/BRL:openfinance\n(Destination - Credit)"]
+        MidazOut["@user_checking_account\n(Source - Debit)"] -->|Amount: R$ 250,00| ExtOut["@external/BRL\n(Destination - Credit)"]
     end
 ```
 
@@ -89,20 +89,20 @@ $$\text{Scaled Amount} = \text{Round}(\text{Decimal} \times 10^{\text{scale}}) \
 
 When operating in an integrated enterprise banking environment:
 1. **Plugin Receivables** ingests card sales on $D+0$ across multiple acquirers (SumUp, PagBank) and records future claims:
-   $$\text{Midaz: } \texttt{@acquirer/sumup} \overset{\text{pending: true}}{\longrightarrow} \texttt{@merchant\_alpha/receivables}$$
+   $$\text{Midaz: } \texttt{@acquirer_sumup} \overset{\text{pending: true}}{\longrightarrow} \texttt{@merchant\_alpha\_receivables}$$
 2. **Plugin Open Finance** monitors the merchant's real bank statements. When the acquirer pays the net settlement ($D+30$), its default behavior would be:
-   $$\text{Midaz: } \texttt{@external/BRL:openfinance} \longrightarrow \texttt{@merchant\_alpha/bank\_sicredi}$$
+   $$\text{Midaz: } \texttt{@external/BRL} \longrightarrow \texttt{@merchant\_alpha\_bank\_sicredi}$$
 
 **The Collision:** If both plugins operate in silos without cross-coordination:
-* The merchant receives liquid funds in `@merchant_alpha/bank_sicredi` credited from the external universe.
-* The future claims in `@merchant_alpha/receivables` remain pending forever.
+* The merchant receives liquid funds in `@merchant_alpha_bank_sicredi` credited from the external universe.
+* The future claims in `@merchant_alpha_receivables` remain pending forever.
 * **Result:** The ledger inflates the money supply, balances are duplicated, and the receivables agenda is never extinguished!
 
 ```mermaid
 flowchart TD
     subgraph Collision_Problem["The Siloed Collision (Double-Credit Hazard)"]
-        D0_Sale["Venda de Cartao D+0"] -->|"Cria Recebivel Pendente"| REC_Acc["@merchant/receivables (R$ 300,00)"]
-        Bank_Deposit["Deposito da Adquirente D+30"] -->|"Open Finance Espelha Direto"| Bank_Acc["@merchant/bank_sicredi (R$ 300,00)"]
+        D0_Sale["Venda de Cartao D+0"] -->|"Cria Recebivel Pendente"| REC_Acc["@merchant_receivables (R$ 300,00)"]
+        Bank_Deposit["Deposito da Adquirente D+30"] -->|"Open Finance Espelha Direto"| Bank_Acc["@merchant_bank_sicredi (R$ 300,00)"]
         REC_Acc -.->|"NUNCA BAIXADO! Saldo Duplicado"| Danger["Distorcao Contabil e Inflacao de Saldo"]
     end
 ```
@@ -116,9 +116,9 @@ To ensure strict tenant isolation, multi-CNPJ segregation, and full traceability
 ```mermaid
 flowchart TD
     subgraph Universal_Scope["Universal Fiat & Liquidity Accounts"]
-        EXT_UNIVERSAL["@external/BRL:universal (type: external - Fonte Universal)"]
-        ACQ_SUMUP["@acquirer/sumup (type: deposit - Liquidez SumUp)"]
-        EXT_OF["@external/BRL:openfinance (type: external - Compensacao Geral)"]
+        EXT_UNIVERSAL["@external/BRL (type: external - Fonte Universal)"]
+        ACQ_SUMUP["@acquirer_sumup (type: deposit - Liquidez SumUp)"]
+        EXT_OF["@external/BRL (type: external - Compensacao Geral)"]
         EXT_UNIVERSAL -->|"1. Funding D+0"| ACQ_SUMUP
     end
 
@@ -126,14 +126,14 @@ flowchart TD
         MOTHER["@merchant_alpha (Mother Account Master - type: deposit)"]
         
         subgraph Open_Finance_Subaccounts["Open Finance (Contas Espelhadas)"]
-            BANK_SICREDI["@merchant_alpha/bank_sicredi (type: deposit | parent: @merchant_alpha)"]
-            BANK_ITAU["@merchant_alpha/bank_itau (type: deposit | parent: @merchant_alpha)"]
+            BANK_SICREDI["@merchant_alpha_bank_sicredi (type: deposit | parent: @merchant_alpha)"]
+            BANK_ITAU["@merchant_alpha_bank_itau (type: deposit | parent: @merchant_alpha)"]
         end
 
         subgraph Receivables_Subaccounts["Receivables Plugin (Agenda & Taxas)"]
-            REC_WALLET["@merchant_alpha/receivables (type: creditCard | parent: @merchant_alpha)"]
-            MDR_REV["@merchant_alpha/receivables/mdr_revenue (type: revenue | parent: @merchant_alpha/receivables)"]
-            FEES_SUB["@merchant_alpha/receivables/fees (type: deposit | parent: @merchant_alpha/receivables)"]
+            REC_WALLET["@merchant_alpha_receivables (type: creditCard | parent: @merchant_alpha)"]
+            MDR_REV["@merchant_alpha_receivables_mdr (type: revenue | parent: @merchant_alpha_receivables)"]
+            FEES_SUB["@merchant_alpha_receivables_fees (type: deposit | parent: @merchant_alpha_receivables)"]
             REC_WALLET --> MDR_REV
             REC_WALLET --> FEES_SUB
         end
@@ -160,11 +160,11 @@ When Open Finance ingests a bank transaction:
 flowchart TD
     TxIn["Transacao Bancaria Ingerida pelo Open Finance"] --> IsCredit{"Tipo da Transacao?"}
     
-    IsCredit -->|"DEBITO / Saida"| PostDirectDebit["Post Imediato no Midaz: @merchant/bank_sicredi para @external/BRL:openfinance"]
+    IsCredit -->|"DEBITO / Saida"| PostDirectDebit["Post Imediato no Midaz: @merchant_bank_sicredi para @external/BRL"]
     
     IsCredit -->|"CREDITO / Entrada"| CheckFlag{"reconciliation_enabled == true?"}
     
-    CheckFlag -->|"Nao / false"| PostDirectCredit["Post Imediato no Midaz: @external/BRL:openfinance para @merchant/bank_sicredi"]
+    CheckFlag -->|"Nao / false"| PostDirectCredit["Post Imediato no Midaz: @external/BRL para @merchant_bank_sicredi"]
     
     CheckFlag -->|"Sim / true"| CheckDesc{"Descricao contem indicio de adquirente? (SUMUP, PAGSEGURO, CIELO, STONE)"}
     
@@ -204,11 +204,11 @@ sequenceDiagram
         loop Para cada recebivel conciliado
             REC->>MID: POST /transactions/{id}/commit (Libera on-hold no Midaz)
         end
-        REC->>MID: POST /transactions (Atomic N:M Transfer: @receivables -> @bank_sicredi + @receivables/fees)
+        REC->>MID: POST /transactions (Atomic N:M Transfer: @receivables -> @bank_sicredi + @receivables_fees)
         REC->>OF: POST /v1/internal/transactions/mark-processed (Handshake ACK)
         OF->>OF: Registra status: SETTLED_VIA_RECEIVABLES (Deduplica para sempre)
     else reconciliation_enabled == false
-        OF->>MID: Post direto: @external/BRL:openfinance -> @merchant/bank_sicredi
+        OF->>MID: Post direto: @external/BRL -> @merchant_bank_sicredi
     end
 ```
 
@@ -220,11 +220,11 @@ sequenceDiagram
 ```json
 {
   "accountId": "a3b9f4e2-9d8a-4c7b-8e1f-2a3b4c5d6e7f",
-  "midazAccountAlias": "@merchant_alpha/bank_sicredi",
+  "midazAccountAlias": "@merchant_alpha_bank_sicredi",
   "motherAccountId": "01948df2-mother-0001",
   "motherAccountAlias": "@merchant_alpha",
   "reconciliationEnabled": true,
-  "reconciliationReceivablesAccount": "@merchant_alpha/receivables",
+  "reconciliationReceivablesAccount": "@merchant_alpha_receivables",
   "matcherContextId": "ctx_merchant_alpha"
 }
 ```
@@ -251,7 +251,7 @@ Requires `Authorization: Bearer <INTERNAL_API_TOKEN>` (shared with the receivabl
 
 ### 6. Fallback & Unmatched Items Policy
 * If a bank credit line marked for reconciliation is not matched after a configurable SLA (e.g. 7 days):
-  * **Option 1 (Auto-Release):** Released as a generic deposit from `@external/BRL:openfinance` into `@merchant/bank_sicredi` with metadata `"reconciliation_status": "UNMATCHED_FALLBACK"`.
+  * **Option 1 (Auto-Release):** Released as a generic deposit from `@external/BRL` into `@merchant_bank_sicredi` with metadata `"reconciliation_status": "UNMATCHED_FALLBACK"`.
   * **Option 2 (Manual Review):** Kept in a manual dispute queue on Matcher 6 for operator inspection.
 
 ---
@@ -468,33 +468,7 @@ curl http://localhost:8085/health
 | `POST` | `/webhooks/pluggy` | Ingestion endpoint receiving Pluggy event webhooks. |
 
 #### 1. Generate Connect Token
-#### 1. Query External Clearing Accounts
-Operators and frontends can query Midaz in real-time to select the external clearing origin/destination account:
-```bash
-curl -X GET http://localhost:8085/v1/external-accounts
-```
-Response:
-```json
-{
-  "items": [
-    {
-      "id": "01948df2-abcd-7000-8000-000000000001",
-      "alias": "@external/BRL:openfinance",
-      "name": "Open Finance External Clearing",
-      "assetCode": "BRL",
-      "type": "external"
-    },
-    {
-      "id": "01948df2-abcd-7000-8000-000000000002",
-      "alias": "@external/BRL:universal",
-      "name": "Universal Clearing",
-      "assetCode": "BRL",
-      "type": "external"
-    }
-  ],
-  "count": 2
-}
-```
+> There is no external-accounts endpoint: every inflow/outflow is balanced against Midaz's single auto-created `@external/BRL` account, and the origin is identified by the transaction metadata (`origin`, `provider`).
 
 #### 2. Generate Pluggy Connect Token
 ```bash
@@ -510,15 +484,14 @@ Response:
 ```
 
 #### 3. Register Connection & Account Mapping
-After the user completes the Pluggy Widget on the frontend, register the connection with optional custom clearing account selection:
+After the user completes the Pluggy Widget on the frontend, register the connection (the external counterpart is always `@external/BRL`):
 ```bash
 curl -X POST http://localhost:8085/v1/connections/pluggy \
   -H "Content-Type: application/json" \
   -d '{
     "itemId": "e6a0d4b8-2bc1-4e89-8d77-d3527b13e9a1",
     "accountId": "a3b9f4e2-9d8a-4c7b-8e1f-2a3b4c5d6e7f",
-    "midazAccountAlias": "@company/itau_checking",
-    "clearingAccountAlias": "@external/BRL:universal"
+    "midazAccountAlias": "@company_of_itau"
   }'
 ```
 Response:
@@ -528,8 +501,7 @@ Response:
   "connectionId": "550e8400-e29b-41d4-a716-446655440000",
   "itemId": "e6a0d4b8-2bc1-4e89-8d77-d3527b13e9a1",
   "accountId": "a3b9f4e2-9d8a-4c7b-8e1f-2a3b4c5d6e7f",
-  "midazAccountAlias": "@company/itau_checking",
-  "clearingAccountAlias": "@external/BRL:universal",
+  "midazAccountAlias": "@company_of_itau",
   "bankCompe": "341"
 }
 ```

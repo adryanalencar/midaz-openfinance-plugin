@@ -18,11 +18,11 @@ import (
 
 // mockStorageRepo implements domain.StorageRepository in-memory for testing
 type mockStorageRepo struct {
-	connections   []domain.BankConnection
-	checkpoints   map[string]*domain.SyncCheckpoint
-	processedMap  map[string]bool
-	recordedTxs   []*domain.ProcessedTransaction
-	mu            sync.Mutex
+	connections  []domain.BankConnection
+	checkpoints  map[string]*domain.SyncCheckpoint
+	processedMap map[string]bool
+	recordedTxs  []*domain.ProcessedTransaction
+	mu           sync.Mutex
 }
 
 func newMockStorageRepo() *mockStorageRepo {
@@ -144,9 +144,8 @@ func TestSyncWorkerCycleSuccess(t *testing.T) {
 	defer midazServer.Close()
 
 	cfg := &bootstrap.Config{
-		MidazTransactionURL:       midazServer.URL,
-		MidazClearingAccountAlias: "@external/BRL:openfinance",
-		LookbackWindowHours:       24,
+		MidazTransactionURL: midazServer.URL,
+		LookbackWindowHours: 24,
 	}
 
 	storage := newMockStorageRepo()
@@ -200,8 +199,7 @@ func TestSyncWorkerDeduplication(t *testing.T) {
 	defer midazServer.Close()
 
 	cfg := &bootstrap.Config{
-		MidazTransactionURL:       midazServer.URL,
-		MidazClearingAccountAlias: "@external/BRL:openfinance",
+		MidazTransactionURL: midazServer.URL,
 	}
 
 	storage := newMockStorageRepo()

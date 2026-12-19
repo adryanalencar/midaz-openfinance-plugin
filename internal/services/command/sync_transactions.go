@@ -17,7 +17,6 @@ var ErrSyncConnectionNotFound = errors.New("sync: no bank connection found for a
 type SyncTransactionsInput struct {
 	BankAccountID           string
 	TargetMidazAccountAlias string
-	ClearingAccountAlias    string
 	FromDate                time.Time
 	ToDate                  time.Time
 	PageSize                int
@@ -104,7 +103,7 @@ func (uc *SyncTransactionsUseCase) Execute(ctx context.Context, input SyncTransa
 			}
 
 			// 2. Post to Midaz (X-Idempotency guards against concurrent posts of the same transaction).
-			postErr := uc.midazClient.PostDoubleEntryTransaction(ctx, tx, input.TargetMidazAccountAlias, input.ClearingAccountAlias)
+			postErr := uc.midazClient.PostDoubleEntryTransaction(ctx, tx, domain.NormalizeAccountAlias(input.TargetMidazAccountAlias))
 			if postErr != nil {
 				result.RecordsFailed++
 				continue
