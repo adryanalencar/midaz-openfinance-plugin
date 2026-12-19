@@ -152,10 +152,9 @@ func TestHandlePluggyWebhook_TransactionsCreated_Success(t *testing.T) {
 	defer mockMidaz.Close()
 
 	cfg := &bootstrap.Config{
-		PluggyBaseURL:             mockPluggy.URL,
-		PluggyClientID:            "client-id-123",
-		MidazTransactionURL:       mockMidaz.URL,
-		MidazClearingAccountAlias: "@external/BRL:openfinance",
+		PluggyBaseURL:       mockPluggy.URL,
+		PluggyClientID:      "client-id-123",
+		MidazTransactionURL: mockMidaz.URL,
 	}
 
 	pluggyClient, err := pluggy.NewPluggyClient(cfg)

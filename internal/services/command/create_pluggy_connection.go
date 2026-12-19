@@ -17,7 +17,6 @@ type CreatePluggyConnectionCommand struct {
 	ItemID                           string `json:"itemId"`
 	AccountID                        string `json:"accountId"`
 	MidazAccountAlias                string `json:"midazAccountAlias"`
-	ClearingAccountAlias             string `json:"clearingAccountAlias,omitempty"`
 	MotherAccountID                  string `json:"motherAccountId,omitempty"`
 	MotherAccountAlias               string `json:"motherAccountAlias,omitempty"`
 	ReconciliationEnabled            bool   `json:"reconciliationEnabled,omitempty"`
@@ -93,24 +92,18 @@ func (uc *CreatePluggyConnectionUseCase) Execute(ctx context.Context, cmd *Creat
 		bankName = matchedAccount.BrandName
 	}
 
-	clearingAlias := cmd.ClearingAccountAlias
-	if clearingAlias == "" && uc.cfg != nil && uc.cfg.MidazClearingAccountAlias != "" {
-		clearingAlias = uc.cfg.MidazClearingAccountAlias
-	}
-
 	// 3. Create domain connection
 	conn := &domain.BankConnection{
 		ID:                               uuid.New().String(),
 		Provider:                         "pluggy",
 		BankCompe:                        bankName,
 		BankAccountID:                    cmd.AccountID,
-		MidazAccountAlias:                cmd.MidazAccountAlias,
+		MidazAccountAlias:                domain.NormalizeAccountAlias(cmd.MidazAccountAlias),
 		MotherAccountID:                  cmd.MotherAccountID,
-		MotherAccountAlias:               cmd.MotherAccountAlias,
+		MotherAccountAlias:               domain.NormalizeAccountAlias(cmd.MotherAccountAlias),
 		ReconciliationEnabled:            cmd.ReconciliationEnabled,
-		ReconciliationReceivablesAccount: cmd.ReconciliationReceivablesAccount,
+		ReconciliationReceivablesAccount: domain.NormalizeAccountAlias(cmd.ReconciliationReceivablesAccount),
 		MatcherContextID:                 cmd.MatcherContextID,
-		ClearingAccountAlias:             clearingAlias,
 		ConsentID:                         cmd.ItemID,
 		Status:                           string(item.Status),
 		CreatedAt:                        time.Now().UTC(),

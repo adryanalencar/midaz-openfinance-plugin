@@ -40,7 +40,6 @@ type Config struct {
 	MidazTransactionURL         string `env:"MIDAZ_TRANSACTION_URL" default:"http://localhost:3001"`
 	MidazOrganizationID         string `env:"MIDAZ_ORGANIZATION_ID"`
 	MidazLedgerID               string `env:"MIDAZ_LEDGER_ID"`
-	MidazClearingAccountAlias   string `env:"MIDAZ_CLEARING_ACCOUNT_ALIAS" default:"@external/BRL:openfinance"`
 	MidazAuthToken              string `env:"MIDAZ_AUTH_TOKEN" default:""`
 	// TTL (seconds) of the X-Idempotency key kept by Midaz in Redis. 0 = DefaultMidazIdempotencyTTLSeconds.
 	MidazIdempotencyTTLSeconds  int    `env:"MIDAZ_IDEMPOTENCY_TTL_SECONDS" default:"86400"`
