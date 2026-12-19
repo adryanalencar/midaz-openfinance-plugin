@@ -11,6 +11,7 @@ import CircularProgress from '@mui/material/CircularProgress';
 // @project
 import { BentoCard, StatusBadge } from '@/components/alignly';
 import { openfinanceApi } from '@/api/openfinanceApi';
+import ConnectAccountDialog from './ConnectAccountDialog';
 
 // @assets
 import {
@@ -28,6 +29,7 @@ export default function AccountsView() {
   const [accounts, setAccounts] = useState([]);
   const [syncingId, setSyncingId] = useState(null);
   const [syncedFeedback, setSyncedFeedback] = useState(null);
+  const [connectOpen, setConnectOpen] = useState(false);
 
   const loadAccounts = async () => {
     const data = await openfinanceApi.getBankAccounts();
@@ -84,6 +86,7 @@ export default function AccountsView() {
         <Button
           variant="contained"
           startIcon={<IconPlus size={16} />}
+          onClick={() => setConnectOpen(true)}
           sx={{
             borderRadius: '9999px',
             bgcolor: '#1D1D1D',
@@ -236,6 +239,8 @@ export default function AccountsView() {
           );
         })}
       </Grid>
+
+      <ConnectAccountDialog open={connectOpen} onClose={() => setConnectOpen(false)} onConnected={loadAccounts} />
     </Box>
   );
 }
