@@ -46,10 +46,9 @@ func TestSyncTransactionsExecuteSuccess(t *testing.T) {
 	defer midazServer.Close()
 
 	cfg := &bootstrap.Config{
-		MidazTransactionURL:       midazServer.URL,
-		MidazOrganizationID:       "org-uuid",
-		MidazLedgerID:             "ledger-uuid",
-		MidazClearingAccountAlias: "@external/BRL:openfinance",
+		MidazTransactionURL: midazServer.URL,
+		MidazOrganizationID: "org-uuid",
+		MidazLedgerID:       "ledger-uuid",
 	}
 
 	midazClient := midaz.NewMidazClient(cfg)

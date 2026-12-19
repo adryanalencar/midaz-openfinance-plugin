@@ -13,7 +13,6 @@ import (
 type SyncTransactionsInput struct {
 	BankAccountID           string
 	TargetMidazAccountAlias string
-	ClearingAccountAlias    string
 	FromDate                time.Time
 	ToDate                  time.Time
 	PageSize                int
@@ -67,7 +66,7 @@ func (uc *SyncTransactionsUseCase) Execute(ctx context.Context, input SyncTransa
 		result.RecordsFetched += len(page.Transactions)
 
 		for _, tx := range page.Transactions {
-			postErr := uc.midazClient.PostDoubleEntryTransaction(ctx, tx, input.TargetMidazAccountAlias, input.ClearingAccountAlias)
+			postErr := uc.midazClient.PostDoubleEntryTransaction(ctx, tx, domain.NormalizeAccountAlias(input.TargetMidazAccountAlias))
 			if postErr != nil {
 				result.RecordsFailed++
 			} else {
