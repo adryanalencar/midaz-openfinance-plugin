@@ -39,7 +39,14 @@ func (h *PluggyHandler) CreateConnectToken(c *fiber.Ctx) error {
 	}
 
 	var req pluggy.ConnectTokenRequest
-	_ = c.BodyParser(&req) // Optional request payload
+	// The payload is optional, but a malformed one must not be silently ignored.
+	if len(c.Body()) > 0 {
+		if err := c.BodyParser(&req); err != nil {
+			return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{
+				"error": "invalid request body",
+			})
+		}
+	}
 
 	resp, err := h.pluggyClient.CreateConnectToken(c.Context(), &req)
 	if err != nil {

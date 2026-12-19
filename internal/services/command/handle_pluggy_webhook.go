@@ -86,7 +86,10 @@ func (uc *HandlePluggyWebhookUseCase) handleTransactionsCreated(ctx context.Cont
 	if conn == nil {
 		// Try by Item ID
 		conn, err = uc.storageRepo.FindConnectionByID(ctx, event.ItemID)
-		if err != nil || conn == nil {
+		if err != nil {
+			return fmt.Errorf("failed to lookup bank connection for item %s: %w", event.ItemID, err)
+		}
+		if conn == nil {
 			uc.logger.Warnf("No active bank connection found for webhook accountId %s (itemId: %s)", event.AccountID, event.ItemID)
 			return nil
 		}
@@ -128,14 +131,17 @@ func (uc *HandlePluggyWebhookUseCase) handleTransactionsCreated(ctx context.Cont
 			continue
 		}
 
-		_ = uc.storageRepo.RecordProcessedTransaction(ctx, &domain.ProcessedTransaction{
+		if err := uc.storageRepo.RecordProcessedTransaction(ctx, &domain.ProcessedTransaction{
 			ConnectionID:         conn.ID,
 			BankTransactionID:    tx.ID,
 			MidazTransactionCode: midazTxCode,
 			Amount:               tx.Amount,
 			CreditDebit:          string(tx.CreditDebitType),
 			SyncedAt:             time.Now().UTC(),
-		})
+		}); err != nil {
+			// Already posted to Midaz; record the failure so the missing dedup row is visible.
+			uc.logger.Errorf("Posted transaction %s to Midaz but failed recording it as processed: %v", tx.ID, err)
+		}
 
 		syncedCount++
 	}
@@ -143,12 +149,14 @@ func (uc *HandlePluggyWebhookUseCase) handleTransactionsCreated(ctx context.Cont
 	uc.logger.Infof("Successfully mirrored %d new transactions to Midaz from webhook", syncedCount)
 
 	// 4. Update sync checkpoint
-	_ = uc.storageRepo.SaveCheckpoint(ctx, &domain.SyncCheckpoint{
+	if err := uc.storageRepo.SaveCheckpoint(ctx, &domain.SyncCheckpoint{
 		ConnectionID:  conn.ID,
 		Status:        "SUCCESS",
 		RecordsSynced: syncedCount,
 		LastSyncedAt:  time.Now().UTC(),
-	})
+	}); err != nil {
+		uc.logger.Errorf("Failed to save sync checkpoint for connection %s: %v", conn.ID, err)
+	}
 
 	return nil
 }
