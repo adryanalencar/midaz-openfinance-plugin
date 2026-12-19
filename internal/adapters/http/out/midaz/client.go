@@ -98,12 +98,12 @@ func (c *Client) PostDoubleEntryTransaction(ctx context.Context, tx domain.BankT
 		"description":              tx.Description,
 		"code":                     TransactionCode(tx),
 		"metadata": map[string]any{
-			"origin":              "openfinance",
-			"provider":            c.cfg.Provider,
-			"open_finance_tx_id":  tx.ID,
-			"payment_type":        tx.PaymentType,
-			"credit_debit_type":   string(tx.CreditDebitType),
-			"original_date":       tx.BookingDateTime.Format(time.RFC3339),
+			"origin":             "openfinance",
+			"provider":           c.cfg.Provider,
+			"open_finance_tx_id": tx.ID,
+			"payment_type":       tx.PaymentType,
+			"credit_debit_type":  string(tx.CreditDebitType),
+			"original_date":      tx.BookingDateTime.Format(time.RFC3339),
 		},
 		"send": map[string]any{
 			"asset": "BRL",
