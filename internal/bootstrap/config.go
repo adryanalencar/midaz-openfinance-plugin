@@ -36,6 +36,8 @@ type Config struct {
 	MidazLedgerID               string `env:"MIDAZ_LEDGER_ID"`
 	MidazClearingAccountAlias   string `env:"MIDAZ_CLEARING_ACCOUNT_ALIAS" default:"@external/BRL:openfinance"`
 	MidazAuthToken              string `env:"MIDAZ_AUTH_TOKEN" default:""`
+	// Account type used for mother accounts and Open Finance subaccounts created on connect
+	MidazAccountType            string `env:"MIDAZ_ACCOUNT_TYPE" default:"deposit"`
 
 	// Direct Open Finance Settings
 	OpenFinanceEnvironment      string `env:"OPENFINANCE_ENVIRONMENT" default:"sandbox"`

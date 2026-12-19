@@ -49,6 +49,7 @@ func NewRouter(mh *ManifestHandler, sh *SyncHandler, wh *WebhookHandler, ph *Plu
 	if ph != nil {
 		v1.Post("/connect-token/pluggy", ph.CreateConnectToken)
 		v1.Post("/connections/pluggy", ph.CreateConnection)
+		v1.Get("/pluggy/items/:itemId/accounts", ph.ListItemAccounts)
 	}
 
 	// Internal inter-plugin coordination endpoints
