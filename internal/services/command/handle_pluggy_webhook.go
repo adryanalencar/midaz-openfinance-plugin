@@ -125,7 +125,7 @@ func (uc *HandlePluggyWebhookUseCase) handleTransactionsCreated(ctx context.Cont
 			continue
 		}
 
-		midazTxCode := fmt.Sprintf("OFP-PLG-%s", tx.ID)
+		midazTxCode := midaz.TransactionCode(tx)
 		if err := uc.midazClient.PostDoubleEntryTransaction(ctx, tx, conn.MidazAccountAlias, conn.ClearingAccountAlias); err != nil {
 			uc.logger.Errorf("Failed to post double-entry transaction %s to Midaz: %v", tx.ID, err)
 			continue

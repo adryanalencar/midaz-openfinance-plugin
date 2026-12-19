@@ -186,10 +186,14 @@ func TestPostDoubleEntryTransactionOutflow(t *testing.T) {
 	assert.NoError(t, err)
 }
 
-// TestPostDoubleEntryTransactionIdempotentConflict tests that HTTP 409 is treated gracefully as already synced
-func TestPostDoubleEntryTransactionIdempotentConflict(t *testing.T) {
+// TestPostDoubleEntryTransactionIdempotencyKeyInUse: Midaz answers 409 (0084) when the key is
+// locked without a stored transaction (request in flight or a failed earlier attempt). That is
+// NOT proof the transaction exists, so the client must return an error and the caller must not
+// mark it as processed.
+func TestPostDoubleEntryTransactionIdempotencyKeyInUse(t *testing.T) {
 	mockServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusConflict) // Midaz duplicate code conflict
+		w.WriteHeader(http.StatusConflict)
+		_, _ = w.Write([]byte(`{"code":"0084","title":"Duplicate Idempotency Key"}`))
 	}))
 	defer mockServer.Close()
 
@@ -208,8 +212,51 @@ func TestPostDoubleEntryTransactionIdempotentConflict(t *testing.T) {
 	client := NewMidazClient(cfg)
 	err := client.PostDoubleEntryTransaction(context.Background(), tx, "acc_target")
 
-	// Must NOT return error, because 409 means already ingested in Midaz
-	assert.NoError(t, err)
+	assert.ErrorIs(t, err, ErrIdempotencyKeyInUse)
+}
+
+// TestPostDoubleEntryTransactionSendsIdempotencyHeaders checks the deterministic X-Idempotency key and TTL.
+func TestPostDoubleEntryTransactionSendsIdempotencyHeaders(t *testing.T) {
+	keys := make([]string, 0)
+	ttls := make([]string, 0)
+	mockServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		keys = append(keys, r.Header.Get(HeaderIdempotencyKey))
+		ttls = append(ttls, r.Header.Get(HeaderIdempotencyTTL))
+		w.WriteHeader(http.StatusCreated)
+	}))
+	defer mockServer.Close()
+
+	amount, _ := decimal.NewFromString("10.00")
+	tx := domain.BankTransaction{ID: "TX-IDEM-1", Amount: amount, CreditDebitType: domain.CreditDebitCredit}
+
+	// Default TTL when not configured
+	client := NewMidazClient(&bootstrap.Config{MidazTransactionURL: mockServer.URL})
+	assert.NoError(t, client.PostDoubleEntryTransaction(context.Background(), tx, "acc"))
+	// Same transaction again (e.g. webhook re-delivery) must reuse the same key
+	assert.NoError(t, client.PostDoubleEntryTransaction(context.Background(), tx, "acc"))
+
+	// Configured TTL
+	client = NewMidazClient(&bootstrap.Config{MidazTransactionURL: mockServer.URL, MidazIdempotencyTTLSeconds: 3600})
+	assert.NoError(t, client.PostDoubleEntryTransaction(context.Background(), tx, "acc"))
+
+	assert.Equal(t, []string{"ofp:TX-IDEM-1", "ofp:TX-IDEM-1", "ofp:TX-IDEM-1"}, keys)
+	assert.Equal(t, []string{"86400", "86400", "3600"}, ttls)
+}
+
+// TestPostDoubleEntryTransactionReplayed: a replay (201 + X-Idempotency-Replayed: true) is a success.
+func TestPostDoubleEntryTransactionReplayed(t *testing.T) {
+	mockServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set(HeaderIdempotencyReplayed, "true")
+		w.WriteHeader(http.StatusCreated)
+		_, _ = w.Write([]byte(`{"id":"tx-uuid"}`))
+	}))
+	defer mockServer.Close()
+
+	amount, _ := decimal.NewFromString("10.00")
+	tx := domain.BankTransaction{ID: "TX-REPLAY", Amount: amount, CreditDebitType: domain.CreditDebitCredit}
+
+	client := NewMidazClient(&bootstrap.Config{MidazTransactionURL: mockServer.URL})
+	assert.NoError(t, client.PostDoubleEntryTransaction(context.Background(), tx, "acc"))
 }
 
 func TestPostDoubleEntryTransactionCustomClearing(t *testing.T) {
