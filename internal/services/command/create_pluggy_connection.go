@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"time"
 
+	libLog "github.com/LerianStudio/lib-commons/v2/commons/log"
 	"github.com/LerianStudio/midaz-plugin-openfinance/internal/adapters/providers/pluggy"
 	"github.com/LerianStudio/midaz-plugin-openfinance/internal/bootstrap"
 	"github.com/LerianStudio/midaz-plugin-openfinance/internal/domain"
@@ -29,6 +30,7 @@ type CreatePluggyConnectionUseCase struct {
 	pluggyClient *pluggy.PluggyClient
 	storageRepo  domain.StorageRepository
 	cfg          *bootstrap.Config
+	logger       libLog.Logger
 }
 
 // NewCreatePluggyConnectionUseCase creates a new connection registration command.
@@ -45,7 +47,16 @@ func NewCreatePluggyConnectionUseCase(
 		pluggyClient: pluggyClient,
 		storageRepo:  storageRepo,
 		cfg:          config,
+		logger:       &libLog.NoneLogger{},
 	}
+}
+
+// WithLogger sets the logger used to record non-fatal failures.
+func (uc *CreatePluggyConnectionUseCase) WithLogger(logger libLog.Logger) *CreatePluggyConnectionUseCase {
+	if logger != nil {
+		uc.logger = logger
+	}
+	return uc
 }
 
 // Execute validates and saves a new Pluggy bank connection.
@@ -112,11 +123,14 @@ func (uc *CreatePluggyConnectionUseCase) Execute(ctx context.Context, cmd *Creat
 		}
 
 		// Initialize initial sync checkpoint
-		_ = uc.storageRepo.SaveCheckpoint(ctx, &domain.SyncCheckpoint{
+		if err := uc.storageRepo.SaveCheckpoint(ctx, &domain.SyncCheckpoint{
 			ConnectionID: conn.ID,
 			Status:       "IDLE",
 			LastSyncedAt: time.Now().UTC(),
-		})
+		}); err != nil {
+			// The connection is saved and the sync worker handles a missing checkpoint, so this is not fatal.
+			uc.logger.Errorf("Failed to initialize sync checkpoint for connection %s: %v", conn.ID, err)
+		}
 	}
 
 	return conn, nil

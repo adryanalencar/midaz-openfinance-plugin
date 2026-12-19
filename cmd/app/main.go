@@ -91,16 +91,18 @@ func main() {
 		pluggyClient, err := pluggy.NewPluggyClient(cfg)
 		if err == nil {
 			handlePluggyWebhookCmd := command.NewHandlePluggyWebhookUseCase(cfg, pluggyClient, storageRepo, midazClient, logger)
-			createPluggyConnCmd := command.NewCreatePluggyConnectionUseCase(pluggyClient, storageRepo, cfg)
+			createPluggyConnCmd := command.NewCreatePluggyConnectionUseCase(pluggyClient, storageRepo, cfg).WithLogger(logger)
 			webhookHandler = httpIn.NewWebhookHandler(handlePluggyWebhookCmd)
 			pluggyHandler = httpIn.NewPluggyHandler(pluggyClient, createPluggyConnCmd)
 			logger.Infof("Initialized Pluggy Connect & Webhook handlers")
+		} else {
+			logger.Errorf("Pluggy client initialization failed; Pluggy Connect & Webhook handlers are disabled: %v", err)
 		}
 	}
 
 	// 11. Setup HTTP In Adapters (Manifest + Sync + Webhooks + Pluggy + Internal + External + Health)
 	manifestHandler := httpIn.NewManifestHandler(cfg)
-	syncHandler := httpIn.NewSyncHandler(syncTransactionsCmd, getSyncStatusQuery)
+	syncHandler := httpIn.NewSyncHandler(syncTransactionsCmd, getSyncStatusQuery).WithLogger(logger)
 	internalHandler := httpIn.NewInternalHandler(storageRepo)
 	externalHandler := httpIn.NewExternalHandler(midazClient)
 	router := httpIn.NewRouter(manifestHandler, syncHandler, webhookHandler, pluggyHandler, internalHandler, externalHandler)
