@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/LerianStudio/midaz-plugin-openfinance/internal/adapters/http/out/midaz"
 	"github.com/LerianStudio/midaz-plugin-openfinance/internal/adapters/providers/pluggy"
 	"github.com/LerianStudio/midaz-plugin-openfinance/internal/bootstrap"
 	"github.com/LerianStudio/midaz-plugin-openfinance/internal/domain"
@@ -65,7 +66,7 @@ func TestPluggyEndpoints(t *testing.T) {
 			_, _ = w.Write([]byte(`{"accessToken": "widget-token"}`))
 		case "/items/item-123":
 			w.WriteHeader(http.StatusOK)
-			_, _ = w.Write([]byte(`{"id": "item-123", "status": "UPDATED"}`))
+			_, _ = w.Write([]byte(`{"id": "item-123", "status": "UPDATED", "connector": {"id": 1, "name": "Nubank"}}`))
 		case "/accounts":
 			w.WriteHeader(http.StatusOK)
 			_, _ = w.Write([]byte(`{"results": [{"id": "acc-123", "name": "Conta Corrente", "connector": {"name": "Nubank"}}]}`))
@@ -85,8 +86,35 @@ func TestPluggyEndpoints(t *testing.T) {
 	pluggyClient, err := pluggy.NewPluggyClient(cfg)
 	require.NoError(t, err)
 
+	motherID := "7f1c2a9e-1111-4a2b-9c3d-000000000001"
+	midazServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		base := "/v1/organizations/org-1/ledgers/led-1/accounts"
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == base+"/"+motherID:
+			_, _ = w.Write([]byte(`{"id": "` + motherID + `", "name": "Merchant Alpha", "assetCode": "BRL", "alias": "@merchant_alpha", "type": "deposit"}`))
+		case r.Method == http.MethodGet && r.URL.Path == base+"/alias/@merchant_alpha_of_nubank":
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"code": "0052", "title": "Account Not Found", "message": "not found"}`))
+		case r.Method == http.MethodPost && r.URL.Path == base:
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			assert.Equal(t, motherID, body["parentAccountId"])
+			assert.Equal(t, "@merchant_alpha_of_nubank", body["alias"])
+			w.WriteHeader(http.StatusCreated)
+			_, _ = w.Write([]byte(`{"id": "8f1c2a9e-1111-4a2b-9c3d-000000000002", "alias": "@merchant_alpha_of_nubank", "assetCode": "BRL", "parentAccountId": "` + motherID + `"}`))
+		default:
+			t.Errorf("unexpected midaz call %s %s", r.Method, r.URL.Path)
+			w.WriteHeader(http.StatusInternalServerError)
+		}
+	}))
+	defer midazServer.Close()
+
+	cfg.MidazOnboardingURL = midazServer.URL
+	cfg.MidazOrganizationID = "org-1"
+	cfg.MidazLedgerID = "led-1"
+
 	storage := &mockPluggyHandlerStorage{savedConns: make(map[string]*domain.BankConnection)}
-	createConnCmd := command.NewCreatePluggyConnectionUseCase(pluggyClient, storage)
+	createConnCmd := command.NewCreatePluggyConnectionUseCase(pluggyClient, midaz.NewMidazClient(cfg), storage, cfg)
 
 	mh := NewManifestHandler(cfg)
 	sh := NewSyncHandler(nil, nil)
@@ -108,9 +136,9 @@ func TestPluggyEndpoints(t *testing.T) {
 
 	// 3. POST /v1/connections/pluggy - Success
 	validPayload := map[string]string{
-		"itemId":            "item-123",
-		"accountId":         "acc-123",
-		"midazAccountAlias": "nubank_checking",
+		"itemId":          "item-123",
+		"accountId":       "acc-123",
+		"motherAccountId": motherID,
 	}
 	bodyBytes, _ := json.Marshal(validPayload)
 	reqValidConn := httptest.NewRequest(http.MethodPost, "/v1/connections/pluggy", bytes.NewBuffer(bodyBytes))
@@ -118,4 +146,22 @@ func TestPluggyEndpoints(t *testing.T) {
 	respValidConn, err := app.Test(reqValidConn, -1)
 	assert.NoError(t, err)
 	assert.Equal(t, fiber.StatusCreated, respValidConn.StatusCode)
+
+	// 4. POST /v1/connections/pluggy - account not in the item must fail, never fall back
+	wrongPayload, _ := json.Marshal(map[string]string{
+		"itemId":          "item-123",
+		"accountId":       "acc-wrong",
+		"motherAccountId": motherID,
+	})
+	reqWrong := httptest.NewRequest(http.MethodPost, "/v1/connections/pluggy", bytes.NewBuffer(wrongPayload))
+	reqWrong.Header.Set("Content-Type", "application/json")
+	respWrong, err := app.Test(reqWrong, -1)
+	assert.NoError(t, err)
+	assert.Equal(t, fiber.StatusNotFound, respWrong.StatusCode)
+
+	// 5. GET /v1/pluggy/items/:itemId/accounts
+	reqList := httptest.NewRequest(http.MethodGet, "/v1/pluggy/items/item-123/accounts", nil)
+	respList, err := app.Test(reqList, -1)
+	assert.NoError(t, err)
+	assert.Equal(t, fiber.StatusOK, respList.StatusCode)
 }

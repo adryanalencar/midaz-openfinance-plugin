@@ -89,9 +89,11 @@ func main() {
 	var pluggyHandler *httpIn.PluggyHandler
 	if cfg.PluggyClientID != "" || cfg.Provider == "pluggy" {
 		pluggyClient, err := pluggy.NewPluggyClient(cfg)
-		if err == nil {
+		if err != nil {
+			logger.Errorf("Pluggy client initialization failed; Pluggy endpoints are disabled: %v", err)
+		} else {
 			handlePluggyWebhookCmd := command.NewHandlePluggyWebhookUseCase(cfg, pluggyClient, storageRepo, midazClient, logger)
-			createPluggyConnCmd := command.NewCreatePluggyConnectionUseCase(pluggyClient, storageRepo, cfg)
+			createPluggyConnCmd := command.NewCreatePluggyConnectionUseCase(pluggyClient, midazClient, storageRepo, cfg)
 			webhookHandler = httpIn.NewWebhookHandler(handlePluggyWebhookCmd)
 			pluggyHandler = httpIn.NewPluggyHandler(pluggyClient, createPluggyConnCmd)
 			logger.Infof("Initialized Pluggy Connect & Webhook handlers")
@@ -103,7 +105,9 @@ func main() {
 	syncHandler := httpIn.NewSyncHandler(syncTransactionsCmd, getSyncStatusQuery)
 	internalHandler := httpIn.NewInternalHandler(storageRepo)
 	externalHandler := httpIn.NewExternalHandler(midazClient)
+	motherAccountHandler := httpIn.NewMotherAccountHandler(midazClient)
 	router := httpIn.NewRouter(manifestHandler, syncHandler, webhookHandler, pluggyHandler, internalHandler, externalHandler)
+	motherAccountHandler.Register(router)
 
 	// 11. Start Service with graceful shutdown
 	service := &bootstrap.Service{
