@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 
 // @mui
 import Box from '@mui/material/Box';
@@ -6,30 +6,49 @@ import Grid from '@mui/material/Grid';
 import Stack from '@mui/material/Stack';
 import Typography from '@mui/material/Typography';
 import Button from '@mui/material/Button';
+import Alert from '@mui/material/Alert';
 import CircularProgress from '@mui/material/CircularProgress';
 
 // @project
 import { BentoCard, KpiCard, StatusBadge, PillTabs } from '@/components/alignly';
-import { openfinanceApi } from '@/api/openfinanceApi';
+import DataState from '@/components/DataState';
+import TransactionRow from '@/components/TransactionRow';
+import { openfinanceApi, API_BASE_URL } from '@/api/openfinanceApi';
+import { describeApiError } from '@/api/apiError';
+import { formatCurrency, formatDateTime, toNumber } from '@/utils/formatters';
+import { daysUntil, consentBadge } from '@/utils/consents';
 
 // @assets
-import {
-  IconBuildingBank,
-  IconRefresh,
-  IconArrowsExchange,
-  IconCheck,
-  IconShieldCheck,
-  IconArrowUpRight
-} from '@tabler/icons-react';
+import { IconBuildingBank, IconRefresh, IconArrowsExchange, IconCheck, IconShieldCheck, IconArrowUpRight } from '@tabler/icons-react';
+
+const RECENT_LIMIT = 10;
+
+const settle = (result, setData, setError, fallback) => {
+  if (result.status === 'fulfilled') {
+    setData(result.value);
+    setError(null);
+  } else {
+    setData(fallback);
+    setError(describeApiError(result.reason, API_BASE_URL));
+  }
+};
 
 /***************************  OPEN FINANCE DASHBOARD VIEW  ***************************/
 
 export default function DashboardView() {
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(true);
   const [syncing, setSyncing] = useState(false);
-  const [statusData, setStatusData] = useState(null);
-  const [transactions, setTransactions] = useState([]);
+  const [syncFeedback, setSyncFeedback] = useState(null);
   const [activeTab, setActiveTab] = useState('all');
+
+  const [statusData, setStatusData] = useState(null);
+  const [statusError, setStatusError] = useState(null);
+  const [accounts, setAccounts] = useState([]);
+  const [accountsError, setAccountsError] = useState(null);
+  const [consents, setConsents] = useState([]);
+  const [consentsError, setConsentsError] = useState(null);
+  const [transactions, setTransactions] = useState([]);
+  const [transactionsError, setTransactionsError] = useState(null);
 
   const tabs = [
     { label: 'Todos os Lançamentos', value: 'all' },
@@ -37,42 +56,57 @@ export default function DashboardView() {
     { label: 'Depósitos e PIX', value: 'direct' }
   ];
 
-  const loadData = async () => {
+  const loadData = useCallback(async () => {
     setLoading(true);
     try {
-      const [statusRes, txRes] = await Promise.all([
+      const [statusRes, accountsRes, consentsRes, txRes] = await Promise.allSettled([
         openfinanceApi.getStatus(),
+        openfinanceApi.getBankAccounts(),
+        openfinanceApi.getConsents(),
         openfinanceApi.getTransactions()
       ]);
-      setStatusData(statusRes);
-      setTransactions(txRes);
+      settle(statusRes, setStatusData, setStatusError, null);
+      settle(accountsRes, setAccounts, setAccountsError, []);
+      settle(consentsRes, setConsents, setConsentsError, []);
+      settle(txRes, setTransactions, setTransactionsError, []);
     } finally {
       setLoading(false);
     }
-  };
+  }, []);
 
   useEffect(() => {
     loadData();
-  }, []);
+  }, [loadData]);
+
+  const syncableAccounts = accounts.filter((a) => a.id && a.midazAccountAlias);
 
   const handleManualSync = async () => {
     setSyncing(true);
-    try {
-      await openfinanceApi.triggerSync();
-      await loadData();
-    } finally {
-      setSyncing(false);
+    setSyncFeedback(null);
+    const results = await Promise.allSettled(syncableAccounts.map((acc) => openfinanceApi.triggerSync(acc)));
+    const failed = results.filter((r) => r.status === 'rejected');
+    if (failed.length === 0) {
+      setSyncFeedback({ ok: true, message: `Sincronização solicitada para ${results.length} conta(s).` });
+    } else {
+      setSyncFeedback({
+        ok: false,
+        message: `${failed.length} de ${results.length} sincronização(ões) falharam: ${describeApiError(failed[0].reason, API_BASE_URL)}`
+      });
     }
+    setSyncing(false);
+    loadData();
   };
 
   const filteredTransactions = transactions.filter((tx) => {
-    if (activeTab === 'matcher') return tx.reconciliation_flag;
-    if (activeTab === 'direct') return !tx.reconciliation_flag;
+    if (activeTab === 'matcher') return tx.reconciliationFlag;
+    if (activeTab === 'direct') return !tx.reconciliationFlag;
     return true;
   });
 
-  const formatCurrency = (val) =>
-    new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(val);
+  const balances = accounts.map((a) => toNumber(a.balance)).filter((b) => b !== null);
+  const totalBalance = balances.length ? balances.reduce((s, b) => s + b, 0) : null;
+  const institutions = [...new Set(accounts.map((a) => a.institutionName).filter(Boolean))];
+  const show = (value, err) => (loading || err ? '—' : value);
 
   return (
     <Box sx={{ pb: 6 }}>
@@ -106,7 +140,8 @@ export default function DashboardView() {
           <Button
             variant="contained"
             onClick={handleManualSync}
-            disabled={syncing}
+            disabled={syncing || loading || syncableAccounts.length === 0}
+            title={syncableAccounts.length === 0 ? 'Nenhuma conta bancária disponível para sincronizar' : undefined}
             startIcon={syncing ? <CircularProgress size={16} color="inherit" /> : <IconRefresh size={16} />}
             sx={{
               borderRadius: '9999px',
@@ -122,26 +157,38 @@ export default function DashboardView() {
         </Stack>
       </Stack>
 
+      {syncFeedback && (
+        <Alert severity={syncFeedback.ok ? 'success' : 'error'} onClose={() => setSyncFeedback(null)} sx={{ mb: 3 }}>
+          {syncFeedback.message}
+        </Alert>
+      )}
+
+      {statusError && (
+        <Alert severity="error" sx={{ mb: 3 }}>
+          Status da sincronização indisponível: {statusError}
+        </Alert>
+      )}
+
       {/* KPI Bento Grid */}
       <Grid container spacing={3} sx={{ mb: 3 }}>
         <Grid size={{ xs: 12, md: 4 }}>
           <KpiCard
             title="Bancos Conectados"
-            value="3"
-            subtitle="Itaú, Bradesco e Banco do Brasil"
-            badgeText="Sincronizados"
-            badgeVariant="lime"
+            value={show(accounts.length, accountsError)}
+            subtitle={accountsError ? 'Lista de contas indisponível' : institutions.join(', ') || 'Nenhuma conta conectada'}
             variant="white"
             icon={<IconBuildingBank size={20} />}
           />
         </Grid>
         <Grid size={{ xs: 12, md: 4 }}>
           <KpiCard
-            title="Lançamentos no Mês"
-            value="1.420"
-            subtitle="Extratos 100% atualizados"
-            badgeText="Atualizado"
-            badgeVariant="success"
+            title="Lançamentos Importados"
+            value={show(statusData?.totalTransactionsIngested ?? '—', statusError)}
+            subtitle={
+              statusData?.lastSyncAt ? `Última sincronização: ${formatDateTime(statusData.lastSyncAt)}` : 'Sem sincronização registrada'
+            }
+            badgeText={!loading && statusData?.failedTransactions ? `${statusData.failedTransactions} com falha` : undefined}
+            badgeVariant="danger"
             variant="white"
             icon={<IconCheck size={20} />}
           />
@@ -149,10 +196,8 @@ export default function DashboardView() {
         <Grid size={{ xs: 12, md: 4 }}>
           <KpiCard
             title="Saldo Bancário Consolidado"
-            value="R$ 1.443.660,75"
-            subtitle="Disponível em conta corrente"
-            badgeText="Tempo Real"
-            badgeVariant="dark"
+            value={show(formatCurrency(totalBalance), accountsError)}
+            subtitle={totalBalance === null ? 'Saldo não informado pela API' : 'Soma dos saldos das contas conectadas'}
             variant="lime"
             icon={<IconArrowsExchange size={20} />}
           />
@@ -166,7 +211,7 @@ export default function DashboardView() {
             <Stack direction="row" justifyContent="space-between" alignItems="flex-start" sx={{ mb: 2 }}>
               <Box>
                 <StatusBadge variant="lime" sx={{ mb: 1.5 }}>
-                  Proteção Antiduplicação Ativa
+                  Proteção Antiduplicação
                 </StatusBadge>
                 <Typography
                   sx={{
@@ -181,7 +226,8 @@ export default function DashboardView() {
                   Conciliação Inteligente entre Maquininhas e Bancos
                 </Typography>
                 <Typography sx={{ color: '#919EAB', fontSize: '13px', lineHeight: 1.6, maxWidth: 540 }}>
-                  O Midaz cruza automaticamente os comprovantes de venda das suas maquininhas de cartão com os depósitos bancários. Assim, seu caixa e seu extrato ficam sempre perfeitamente conciliados, eliminando duplicidade de saldo.
+                  O Midaz cruza os comprovantes de venda das suas maquininhas de cartão com os depósitos bancários. Assim, seu caixa e seu
+                  extrato ficam conciliados, sem duplicidade de saldo.
                 </Typography>
               </Box>
               <Box
@@ -199,21 +245,21 @@ export default function DashboardView() {
 
             <Stack direction="row" spacing={3} sx={{ pt: 2, borderTop: '1px solid rgba(255, 255, 255, 0.1)' }}>
               <Box>
-                <Typography sx={{ color: '#919EAB', fontSize: '11px', textTransform: 'uppercase' }}>Origem das Vendas</Typography>
+                <Typography sx={{ color: '#919EAB', fontSize: '11px', textTransform: 'uppercase' }}>Contas com Conciliação</Typography>
                 <Typography sx={{ color: '#FFFFFF', fontWeight: 600, fontSize: '14px', mt: 0.5 }}>
-                  Maquininhas Integradas
+                  {show(accounts.filter((a) => a.reconciliationEnabled).length, accountsError)}
                 </Typography>
               </Box>
               <Box>
-                <Typography sx={{ color: '#919EAB', fontSize: '11px', textTransform: 'uppercase' }}>Destino dos Depósitos</Typography>
+                <Typography sx={{ color: '#919EAB', fontSize: '11px', textTransform: 'uppercase' }}>Provedor</Typography>
                 <Typography sx={{ color: '#FFFFFF', fontWeight: 600, fontSize: '14px', mt: 0.5 }}>
-                  Contas Bancárias Verificadas
+                  {show(statusData?.provider || '—', statusError)}
                 </Typography>
               </Box>
               <Box>
-                <Typography sx={{ color: '#919EAB', fontSize: '11px', textTransform: 'uppercase' }}>Status da Proteção</Typography>
+                <Typography sx={{ color: '#919EAB', fontSize: '11px', textTransform: 'uppercase' }}>Status do Serviço</Typography>
                 <Typography sx={{ color: '#F0FD63', fontWeight: 600, fontSize: '14px', mt: 0.5 }}>
-                  100% Automática
+                  {statusError ? 'Indisponível' : show(statusData?.status || '—')}
                 </Typography>
               </Box>
             </Stack>
@@ -221,66 +267,74 @@ export default function DashboardView() {
         </Grid>
 
         <Grid size={{ xs: 12, lg: 5 }}>
-          <BentoCard variant="white" sx={{ height: '100%', p: 3.5, display: 'flex', flexDirection: 'column', justifyContent: 'space-between' }}>
+          <BentoCard
+            variant="white"
+            sx={{ height: '100%', p: 3.5, display: 'flex', flexDirection: 'column', justifyContent: 'space-between' }}
+          >
             <Box>
               <Stack direction="row" justifyContent="space-between" alignItems="center" sx={{ mb: 2 }}>
                 <Typography sx={{ fontFamily: "'Plus Jakarta Sans', sans-serif", fontWeight: 700, fontSize: '16px' }}>
                   Autorizações Open Finance
                 </Typography>
-                <StatusBadge variant="lime">
-                  3 Ativas
-                </StatusBadge>
+                {!loading && !consentsError && <StatusBadge variant="lime">{consents.length} Autorização(ões)</StatusBadge>}
               </Stack>
 
-              <Stack spacing={2}>
-                {[
-                  { name: 'Banco Itaú', type: 'Conta Corrente & Extrato', days: '267 dias restantes', variant: 'lime' },
-                  { name: 'Banco Bradesco', type: 'Conta Corrente & Extrato', days: '284 dias restantes', variant: 'lime' },
-                  { name: 'Banco do Brasil', type: 'Conta Corrente & Extrato', days: '10 dias restantes', variant: 'pending' }
-                ].map((c) => (
-                  <Box
-                    key={c.name}
-                    sx={{
-                      display: 'flex',
-                      alignItems: 'center',
-                      justifyContent: 'space-between',
-                      p: 1.5,
-                      borderRadius: '14px',
-                      bgcolor: '#F3F3F3'
-                    }}
-                  >
-                    <Stack direction="row" spacing={1.5} alignItems="center">
+              <DataState
+                compact
+                loading={loading}
+                error={consentsError}
+                empty={consents.length === 0}
+                onRetry={loadData}
+                emptyTitle="Nenhuma autorização Open Finance"
+              >
+                <Stack spacing={2}>
+                  {consents.map((c) => {
+                    const days = daysUntil(c.expiresAt);
+                    const badge = consentBadge(c);
+                    return (
                       <Box
+                        key={c.id}
                         sx={{
-                          width: 32,
-                          height: 32,
-                          borderRadius: '10px',
-                          bgcolor: '#1D1D1D',
-                          color: '#FFFFFF',
                           display: 'flex',
                           alignItems: 'center',
-                          justifyContent: 'center',
-                          fontWeight: 700,
-                          fontSize: '11px'
+                          justifyContent: 'space-between',
+                          p: 1.5,
+                          borderRadius: '14px',
+                          bgcolor: '#F3F3F3'
                         }}
                       >
-                        {c.name.split(' ')[1]?.[0] || 'B'}
+                        <Stack direction="row" spacing={1.5} alignItems="center">
+                          <Box
+                            sx={{
+                              width: 32,
+                              height: 32,
+                              borderRadius: '10px',
+                              bgcolor: '#1D1D1D',
+                              color: '#FFFFFF',
+                              display: 'flex',
+                              alignItems: 'center',
+                              justifyContent: 'center',
+                              fontWeight: 700,
+                              fontSize: '11px'
+                            }}
+                          >
+                            {(c.institution || '?')[0]}
+                          </Box>
+                          <Box>
+                            <Typography sx={{ fontSize: '13px', fontWeight: 600, color: '#1D1D1D' }}>
+                              {c.institution || 'Instituição não informada'}
+                            </Typography>
+                            <Typography sx={{ fontSize: '11px', color: '#919EAB' }}>
+                              {days === null ? 'Validade não informada' : days > 0 ? `${days} dias restantes` : 'Expirada'}
+                            </Typography>
+                          </Box>
+                        </Stack>
+                        <StatusBadge variant={badge.variant}>{badge.label}</StatusBadge>
                       </Box>
-                      <Box>
-                        <Typography sx={{ fontSize: '13px', fontWeight: 600, color: '#1D1D1D' }}>
-                          {c.name}
-                        </Typography>
-                        <Typography sx={{ fontSize: '11px', color: '#919EAB' }}>
-                          {c.type}
-                        </Typography>
-                      </Box>
-                    </Stack>
-                    <StatusBadge variant={c.variant}>
-                      {c.days}
-                    </StatusBadge>
-                  </Box>
-                ))}
-              </Stack>
+                    );
+                  })}
+                </Stack>
+              </DataState>
             </Box>
 
             <Button
@@ -305,100 +359,37 @@ export default function DashboardView() {
 
       {/* Transactions & Statement Mirror Table */}
       <BentoCard variant="white" sx={{ p: 3 }}>
-        <Stack direction="row" justifyContent="space-between" alignItems="center" sx={{ mb: 3 }}>
-          <Box>
-            <Typography
-              variant="h6"
-              sx={{
-                fontFamily: "'Plus Jakarta Sans', sans-serif",
-                fontWeight: 700,
-                color: '#1D1D1D',
-                letterSpacing: '-0.02em'
-              }}
-            >
-              Últimas Movimentações Bancárias
-            </Typography>
-            <Typography variant="caption" sx={{ color: '#919EAB' }}>
-              Extrato bancário em tempo real conciliado com o Midaz
-            </Typography>
-          </Box>
-          <StatusBadge variant="lime">
-            Tempo Real
-          </StatusBadge>
-        </Stack>
+        <Box sx={{ mb: 3 }}>
+          <Typography
+            variant="h6"
+            sx={{
+              fontFamily: "'Plus Jakarta Sans', sans-serif",
+              fontWeight: 700,
+              color: '#1D1D1D',
+              letterSpacing: '-0.02em'
+            }}
+          >
+            Últimas Movimentações Bancárias
+          </Typography>
+          <Typography variant="caption" sx={{ color: '#919EAB' }}>
+            Extrato bancário sincronizado com o Midaz
+          </Typography>
+        </Box>
 
-        <Stack spacing={1.5}>
-          {filteredTransactions.map((tx) => (
-            <Box
-              key={tx.id}
-              sx={{
-                display: 'flex',
-                flexDirection: { xs: 'column', md: 'row' },
-                alignItems: { xs: 'flex-start', md: 'center' },
-                justifyContent: 'space-between',
-                p: 2,
-                borderRadius: '16px',
-                bgcolor: '#FFFFFF',
-                border: '1px solid #E8E8E8',
-                gap: 2,
-                transition: 'all 0.15s ease',
-                '&:hover': {
-                  borderColor: '#D0D0D0',
-                  boxShadow: '0 4px 16px rgba(0, 0, 0, 0.04)'
-                }
-              }}
-            >
-              <Stack direction="row" spacing={2} alignItems="center">
-                <Box
-                  sx={{
-                    width: 44,
-                    height: 44,
-                    borderRadius: '12px',
-                    bgcolor: tx.type === 'CREDIT' ? '#F0FD63' : '#1D1D1D',
-                    color: tx.type === 'CREDIT' ? '#1D1D1D' : '#FFFFFF',
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                    fontWeight: 700,
-                    fontSize: '12px',
-                    flexShrink: 0
-                  }}
-                >
-                  {tx.bank.slice(0, 3).toUpperCase()}
-                </Box>
-                <Box>
-                  <Typography sx={{ fontWeight: 700, fontSize: '13px', color: '#1D1D1D' }}>
-                    {tx.description}
-                  </Typography>
-                  <Typography sx={{ fontSize: '11px', color: '#919EAB', mt: 0.25 }}>
-                    {tx.bank} • {tx.booking_date}
-                  </Typography>
-                </Box>
-              </Stack>
-
-              <Box sx={{ textAlign: { xs: 'left', md: 'right' } }}>
-                <Typography
-                  sx={{
-                    fontWeight: 700,
-                    fontSize: '14px',
-                    color: tx.amount > 0 ? '#15803d' : '#1D1D1D'
-                  }}
-                >
-                  {formatCurrency(tx.amount)}
-                </Typography>
-                <Typography sx={{ fontSize: '11px', color: '#919EAB' }}>
-                  {tx.type === 'CREDIT' ? 'Crédito em Conta' : 'Débito'}
-                </Typography>
-              </Box>
-
-              <Box sx={{ alignSelf: { xs: 'flex-start', md: 'center' } }}>
-                <StatusBadge variant={tx.reconciliation_flag ? 'lime' : 'neutral'}>
-                  {tx.reconciliation_flag ? 'Venda de Cartão Conciliada' : 'Depósito em Conta'}
-                </StatusBadge>
-              </Box>
-            </Box>
-          ))}
-        </Stack>
+        <DataState
+          loading={loading}
+          error={transactionsError}
+          empty={filteredTransactions.length === 0}
+          onRetry={loadData}
+          emptyTitle="Nenhuma movimentação sincronizada"
+          emptyDescription="O extrato aparece aqui depois da primeira sincronização de uma conta bancária."
+        >
+          <Stack spacing={1.5}>
+            {filteredTransactions.slice(0, RECENT_LIMIT).map((tx) => (
+              <TransactionRow key={tx.id} tx={tx} />
+            ))}
+          </Stack>
+        </DataState>
       </BentoCard>
     </Box>
   );
