@@ -1,6 +1,9 @@
 package in
 
 import (
+	"encoding/json"
+	"time"
+
 	"github.com/LerianStudio/midaz-plugin-openfinance/internal/adapters/providers/pluggy"
 	"github.com/LerianStudio/midaz-plugin-openfinance/internal/services/command"
 	"github.com/gofiber/fiber/v2"
@@ -9,12 +12,18 @@ import (
 // WebhookHandler handles inbound webhook notifications from external providers like Pluggy.
 type WebhookHandler struct {
 	pluggyWebhookCmd *command.HandlePluggyWebhookUseCase
+	signingSecrets   []string
+	now              func() time.Time
 }
 
-// NewWebhookHandler creates a new webhook HTTP handler.
-func NewWebhookHandler(pluggyWebhookCmd *command.HandlePluggyWebhookUseCase) *WebhookHandler {
+// NewWebhookHandler creates a new webhook HTTP handler. Every delivery must carry
+// a valid X-Pluggy-Signature for one of signingSecrets; with no secrets all
+// deliveries are rejected (fail closed).
+func NewWebhookHandler(pluggyWebhookCmd *command.HandlePluggyWebhookUseCase, signingSecrets []string) *WebhookHandler {
 	return &WebhookHandler{
 		pluggyWebhookCmd: pluggyWebhookCmd,
+		signingSecrets:   signingSecrets,
+		now:              time.Now,
 	}
 }
 
@@ -27,8 +36,16 @@ func NewWebhookHandler(pluggyWebhookCmd *command.HandlePluggyWebhookUseCase) *We
 // @Success 200 {object} map[string]string
 // @Router /webhooks/pluggy [post]
 func (h *WebhookHandler) HandlePluggyWebhook(c *fiber.Ctx) error {
+	// Verify the signature over the raw body before trusting anything in it.
+	body := c.Body()
+	if err := pluggy.VerifyWebhookSignature(c.Get(pluggy.SignatureHeader), body, h.signingSecrets, h.now()); err != nil {
+		return c.Status(fiber.StatusUnauthorized).JSON(fiber.Map{
+			"error": "invalid webhook signature",
+		})
+	}
+
 	var event pluggy.WebhookEvent
-	if err := c.BodyParser(&event); err != nil {
+	if err := json.Unmarshal(body, &event); err != nil {
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{
 			"error": "invalid webhook json payload",
 		})

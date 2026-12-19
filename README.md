@@ -230,6 +230,7 @@ sequenceDiagram
 ```
 
 #### Handshake Contract (`POST /v1/internal/transactions/mark-processed`):
+Requires `Authorization: Bearer <INTERNAL_API_TOKEN>` (shared with the receivables plugin); any other call gets `401`.
 ```json
 {
   "bankTransactionId": "OFP-SICREDI-998877",
@@ -398,7 +399,7 @@ The plugin supports two flexible database connection modes:
   DB_HOST=localhost
   DB_PORT=5432
   DB_USER=midaz
-  DB_PASSWORD=midaz_secure_password
+  DB_PASSWORD=<required, no default>
   DB_NAME=plugin_openfinance
   DB_SSLMODE=disable
   ```
@@ -534,6 +535,11 @@ Response:
 ```
 
 #### 4. Real-Time Webhook (`POST /webhooks/pluggy`)
+Every delivery must carry a valid `X-Pluggy-Signature` (`t=<unix>,v1=<hex HMAC-SHA256 of "<t>.<raw body>">`, keyed by
+`PLUGGY_WEBHOOK_SECRET`, 5-minute tolerance); otherwise it is rejected with `401` before the body is parsed.
+Configure the signing secret on the Pluggy Dashboard. Transaction links from the payload are only followed when they
+point at `PLUGGY_BASE_URL`, so the Pluggy API key is never sent elsewhere.
+
 Pluggy dispatches events such as:
 - `transactions/created`: Pulls `createdTransactionsLink` cursor, converts amounts to scale 2, and creates double-entry transactions in Midaz.
 - `item/updated`, `item/error`, `item/waiting_user_input`, `item/deleted`: Updates connection lifecycle status in PostgreSQL.
