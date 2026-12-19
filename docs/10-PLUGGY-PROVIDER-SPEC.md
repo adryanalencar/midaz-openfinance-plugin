@@ -150,7 +150,7 @@ Every transaction ingested from Pluggy follows the exact Midaz double-entry acco
 | **CREDIT** (Inflow, e.g., Pix received, deposit) | Money enters the user's account | 1. **Debit**: `@external/BRL:openfinance` (external clearing)<br>2. **Credit**: Target Midaz Account (`bank_connections.midaz_account_alias`) |
 | **DEBIT** (Outflow, e.g., Pix sent, bill payment) | Money leaves the user's account | 1. **Debit**: Target Midaz Account (`bank_connections.midaz_account_alias`)<br>2. **Credit**: `@external/BRL:openfinance` (external clearing) |
 
-- **Transaction Code**: `OFP-PLG-<transaction.id>` (guarantees idempotency in Midaz Core).
+- **Transaction Code**: `OFP-<transaction.id>`. Idempotency in Midaz Core comes from the `X-Idempotency: ofp:<transaction.id>` header plus the `processed_transactions` check, not from the code.
 - **Deduplication**: `processed_transactions (bank_transaction_id = transaction.id)`.
 
 ---

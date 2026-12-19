@@ -151,7 +151,7 @@ func (w *SyncWorker) syncConnection(ctx context.Context, conn domain.BankConnect
 			_ = w.storageRepo.RecordProcessedTransaction(ctx, &domain.ProcessedTransaction{
 				ConnectionID:         conn.ID,
 				BankTransactionID:    tx.ID,
-				MidazTransactionCode: "OFP-" + tx.ID,
+				MidazTransactionCode: midaz.TransactionCode(tx),
 				Amount:               tx.Amount,
 				CreditDebit:          string(tx.CreditDebitType),
 				SyncedAt:             now,

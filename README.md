@@ -48,7 +48,7 @@ The plugin supports dual operational modes:
 - **Mathematical Decimal Precision:** Zero floating-point rounding errors. Uses fixed-point scaling (`shopspring/decimal`) converted to integer amounts with `scale: 2`.
 - **Real-Time Webhook Ingestion:** Ingests statements instantaneously upon Pluggy webhook notifications (`transactions/created`) using modern v2 cursor-based pagination (`/v2/transactions`).
 - **Autonomous Background Worker:** Periodic fallback worker (`SyncWorker`) ensuring statement continuity for all active connections even if webhooks fail.
-- **Idempotency & Deduplication:** Prevents duplicate postings in Midaz using deterministic transaction codes (`OFP-<txId>` / `OFP-PLG-<txId>`) and persistent hash indexing in PostgreSQL (`processed_transactions`).
+- **Idempotency & Deduplication:** Every path (worker, manual sync, Pluggy webhook) checks `processed_transactions` before posting, and every Midaz transaction is sent with a deterministic `X-Idempotency: ofp:<txId>` header (TTL from `MIDAZ_IDEMPOTENCY_TTL_SECONDS`, default 24h). The Midaz code is `OFP-<txId>`; Midaz does not enforce uniqueness on `code`, and a 409 from Midaz means the idempotency key is locked, not that the transaction exists.
 - **Automated Database Governance:** Embedded `golang-migrate` engine runs on application boot with PostgreSQL advisory locks, guaranteeing schema synchronization across single or multi-replica deployments.
 - **Midaz Console Dynamic Discovery:** Exposes `GET /api/manifest` allowing the plugin to mount dynamically inside the Midaz Console frontend.
 

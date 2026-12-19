@@ -74,7 +74,10 @@ func TestSyncTransactionsExecuteSuccess(t *testing.T) {
 		},
 	}
 
-	useCase := NewSyncTransactionsUseCase(provider, midazClient)
+	storage := newMockWebhookStorage()
+	_ = storage.SaveConnection(context.Background(), &domain.BankConnection{ID: "conn-1", BankAccountID: "bank-acc-1"})
+
+	useCase := NewSyncTransactionsUseCase(provider, midazClient, storage)
 
 	input := SyncTransactionsInput{
 		BankAccountID:           "bank-acc-1",
@@ -90,4 +93,95 @@ func TestSyncTransactionsExecuteSuccess(t *testing.T) {
 	assert.Equal(t, 2, result.RecordsPosted)
 	assert.Equal(t, 0, result.RecordsFailed)
 	assert.Empty(t, postedCodes)
+}
+
+// TestSyncTransactionsSkipsAlreadyProcessed: the manual sync must consult processed_transactions
+// (like the worker and the Pluggy webhook) and record what it posts.
+func TestSyncTransactionsSkipsAlreadyProcessed(t *testing.T) {
+	postedKeys := make([]string, 0)
+	midazServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		postedKeys = append(postedKeys, r.Header.Get(midaz.HeaderIdempotencyKey))
+		w.WriteHeader(http.StatusCreated)
+	}))
+	defer midazServer.Close()
+
+	midazClient := midaz.NewMidazClient(&bootstrap.Config{MidazTransactionURL: midazServer.URL})
+
+	amount, _ := decimal.NewFromString("10.00")
+	provider := &mockProvider{txs: []domain.BankTransaction{
+		{ID: "TX-OLD", Amount: amount, CreditDebitType: domain.CreditDebitCredit},
+		{ID: "TX-NEW", Amount: amount, CreditDebitType: domain.CreditDebitCredit},
+	}}
+
+	storage := newMockWebhookStorage()
+	_ = storage.SaveConnection(context.Background(), &domain.BankConnection{ID: "conn-1", BankAccountID: "bank-acc-1"})
+	storage.processedTxs["TX-OLD"] = true // already posted by the worker or a webhook
+
+	useCase := NewSyncTransactionsUseCase(provider, midazClient, storage)
+	input := SyncTransactionsInput{BankAccountID: "bank-acc-1", TargetMidazAccountAlias: "acc"}
+
+	result, err := useCase.Execute(context.Background(), input)
+	assert.NoError(t, err)
+	assert.Equal(t, 2, result.RecordsFetched)
+	assert.Equal(t, 1, result.RecordsPosted)
+	assert.Equal(t, 1, result.RecordsSkipped)
+	assert.Equal(t, []string{"ofp:TX-NEW"}, postedKeys)
+	assert.Len(t, storage.recordedTxs, 1)
+	assert.Equal(t, "conn-1", storage.recordedTxs[0].ConnectionID)
+	assert.Equal(t, "OFP-TX-NEW", storage.recordedTxs[0].MidazTransactionCode)
+
+	// Running the manual sync again posts nothing.
+	result, err = useCase.Execute(context.Background(), input)
+	assert.NoError(t, err)
+	assert.Equal(t, 0, result.RecordsPosted)
+	assert.Equal(t, 2, result.RecordsSkipped)
+	assert.Len(t, postedKeys, 1)
+}
+
+// TestSyncTransactionsKeyInUseNotRecorded: a 409 from Midaz is a failure, not a success,
+// so the transaction stays unprocessed and is retried on the next sync.
+func TestSyncTransactionsKeyInUseNotRecorded(t *testing.T) {
+	midazServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusConflict)
+	}))
+	defer midazServer.Close()
+
+	midazClient := midaz.NewMidazClient(&bootstrap.Config{MidazTransactionURL: midazServer.URL})
+	amount, _ := decimal.NewFromString("10.00")
+	provider := &mockProvider{txs: []domain.BankTransaction{{ID: "TX-1", Amount: amount, CreditDebitType: domain.CreditDebitCredit}}}
+
+	storage := newMockWebhookStorage()
+	_ = storage.SaveConnection(context.Background(), &domain.BankConnection{ID: "conn-1", BankAccountID: "bank-acc-1"})
+
+	result, err := NewSyncTransactionsUseCase(provider, midazClient, storage).Execute(context.Background(),
+		SyncTransactionsInput{BankAccountID: "bank-acc-1", TargetMidazAccountAlias: "acc"})
+	assert.NoError(t, err)
+	assert.Equal(t, 1, result.RecordsFailed)
+	assert.Equal(t, 0, result.RecordsPosted)
+	assert.False(t, storage.processedTxs["TX-1"])
+}
+
+// TestSyncTransactionsRequiresConnection: without a local connection the sync cannot record
+// processed transactions, so it must refuse instead of posting.
+func TestSyncTransactionsRequiresConnection(t *testing.T) {
+	called := false
+	midazServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		called = true
+		w.WriteHeader(http.StatusCreated)
+	}))
+	defer midazServer.Close()
+
+	midazClient := midaz.NewMidazClient(&bootstrap.Config{MidazTransactionURL: midazServer.URL})
+	amount, _ := decimal.NewFromString("10.00")
+	provider := &mockProvider{txs: []domain.BankTransaction{{ID: "TX-1", Amount: amount, CreditDebitType: domain.CreditDebitCredit}}}
+
+	_, err := NewSyncTransactionsUseCase(provider, midazClient, newMockWebhookStorage()).Execute(context.Background(),
+		SyncTransactionsInput{BankAccountID: "unknown", TargetMidazAccountAlias: "acc"})
+	assert.ErrorIs(t, err, ErrSyncConnectionNotFound)
+	assert.False(t, called)
+
+	_, err = NewSyncTransactionsUseCase(provider, midazClient, nil).Execute(context.Background(),
+		SyncTransactionsInput{BankAccountID: "bank-acc-1", TargetMidazAccountAlias: "acc"})
+	assert.Error(t, err)
+	assert.False(t, called)
 }
