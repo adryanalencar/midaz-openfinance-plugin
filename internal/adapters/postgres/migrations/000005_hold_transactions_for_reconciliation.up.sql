@@ -1,4 +1,4 @@
--- 000004_hold_transactions_for_reconciliation.up.sql
+-- 000005_hold_transactions_for_reconciliation.up.sql
 -- Credits on connections with reconciliation_enabled are stored here WITHOUT being posted to
 -- Midaz, status AWAITING_RECONCILIATION, until the external Arcv reconciler decides the source
 -- account (a Midaz posting cannot have its source changed afterwards). No timeout applies.

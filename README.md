@@ -261,7 +261,9 @@ The plugin manages its own PostgreSQL schema independently using `golang-migrate
 4. **Database Migrations:**
    - `000001_init_schema`: Base tables for `bank_connections`, `processed_transactions`, and `sync_checkpoints`.
    - `000002_add_reconciliation_and_subaccounts`: Adds Mother Account hierarchy (`mother_account_id`, `mother_account_alias`), reconciliation controls (`reconciliation_enabled`, `reconciliation_receivables_account`), and transaction reconciliation status tracking (`status` with `POSTED_DIRECT` vs `SETTLED_VIA_RECEIVABLES`).
-   - `000004_hold_transactions_for_reconciliation`: Persists `status`, payload and source of each bank line so credits can be held as `AWAITING_RECONCILIATION`, and drops the old `matcher_context_id` column.
+   - `000003_add_clearing_account_alias`: Per-connection clearing alias (dropped again by 000004).
+   - `000004_external_brl_and_midaz_safe_aliases`: Drops the per-connection clearing alias (the counterpart is always `@external/BRL`) and rewrites legacy `/` aliases with `_`.
+   - `000005_hold_transactions_for_reconciliation`: Persists `status`, payload and source of each bank line so credits can be held as `AWAITING_RECONCILIATION`, and drops the old `matcher_context_id` column.
 
 ---
 
