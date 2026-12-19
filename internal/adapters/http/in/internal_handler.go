@@ -1,66 +1,139 @@
 package in
 
 import (
-	"time"
+	"errors"
+	"strconv"
+	"strings"
 
 	"github.com/LerianStudio/midaz-plugin-openfinance/internal/domain"
+	"github.com/LerianStudio/midaz-plugin-openfinance/internal/services/command"
 	"github.com/gofiber/fiber/v2"
-	"github.com/shopspring/decimal"
 )
 
+// InternalHandler exposes the bank lines held for reconciliation and the endpoints the external
+// Arcv reconciler uses to resolve them. Routes under /v1/internal are token protected.
 type InternalHandler struct {
-	storageRepo domain.StorageRepository
+	storage  command.HeldStorage
+	resolver *command.ResolveHeldTransactionUseCase
+	token    string
 }
 
-func NewInternalHandler(storageRepo domain.StorageRepository) *InternalHandler {
-	return &InternalHandler{
-		storageRepo: storageRepo,
+// NewInternalHandler builds the handler. storage may be nil when the database is unavailable.
+func NewInternalHandler(storage command.HeldStorage, resolver *command.ResolveHeldTransactionUseCase, internalAPIToken string) *InternalHandler {
+	return &InternalHandler{storage: storage, resolver: resolver, token: internalAPIToken}
+}
+
+func (h *InternalHandler) unavailable(c *fiber.Ctx) error {
+	return c.Status(fiber.StatusServiceUnavailable).JSON(fiber.Map{
+		"error": "storage is not available",
+	})
+}
+
+// ListAwaitingReconciliation lists credits held (not posted to Midaz) until the reconciler decides.
+// Query params: connectionId, limit, offset.
+func (h *InternalHandler) ListAwaitingReconciliation(c *fiber.Ctx) error {
+	if h.storage == nil {
+		return h.unavailable(c)
 	}
+
+	limit, _ := strconv.Atoi(c.Query("limit"))
+	offset, _ := strconv.Atoi(c.Query("offset"))
+
+	items, err := h.storage.ListAwaitingReconciliation(c.Context(), domain.HeldTransactionFilter{
+		ConnectionID: strings.TrimSpace(c.Query("connectionId")),
+		Limit:        limit,
+		Offset:       offset,
+	})
+	if err != nil {
+		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+	}
+
+	return c.Status(fiber.StatusOK).JSON(fiber.Map{
+		"items": items,
+		"count": len(items),
+	})
+}
+
+// PostHeldRequest: sourceAccountAlias is the Midaz account the deposit comes from. Omit it to use
+// the connection's clearing account (deposit not related to receivables).
+type PostHeldRequest struct {
+	SourceAccountAlias string `json:"sourceAccountAlias,omitempty"`
+}
+
+// PostHeld posts a held bank line to Midaz with the source decided by the reconciler.
+func (h *InternalHandler) PostHeld(c *fiber.Ctx) error {
+	if h.resolver == nil {
+		return h.unavailable(c)
+	}
+
+	var req PostHeldRequest
+	if len(c.Body()) > 0 {
+		if err := c.BodyParser(&req); err != nil {
+			return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "invalid request body"})
+		}
+	}
+
+	tx, err := h.resolver.PostHeld(c.Context(), command.PostHeldInput{
+		BankTransactionID:  c.Params("bankTransactionId"),
+		SourceAccountAlias: req.SourceAccountAlias,
+	})
+	if err != nil {
+		return resolveError(c, err, tx)
+	}
+
+	return c.Status(fiber.StatusOK).JSON(tx)
 }
 
 type MarkProcessedRequest struct {
-	BankTransactionID    string          `json:"bankTransactionId"`
-	MidazTransactionCode string          `json:"midazTransactionCode"`
-	ConnectionID         string          `json:"connectionId,omitempty"`
-	Amount               decimal.Decimal `json:"amount,omitempty"`
-	CreditDebit          string          `json:"creditDebit,omitempty"`
-	Status               string          `json:"status"` // "SETTLED_VIA_RECEIVABLES"
+	BankTransactionID    string `json:"bankTransactionId"`
+	MidazTransactionCode string `json:"midazTransactionCode"`
+	ConnectionID         string `json:"connectionId,omitempty"`
+	Status               string `json:"status"` // defaults to "SETTLED_VIA_RECEIVABLES"
 }
 
-// MarkProcessed records a bank statement transaction as already reconciled and settled by the receivables plugin.
+// MarkProcessed records that a held bank line was already posted in Midaz by another component
+// (e.g. the receivables plugin settlement, whose source is the receivables account).
 func (h *InternalHandler) MarkProcessed(c *fiber.Ctx) error {
 	var req MarkProcessedRequest
 	if err := c.BodyParser(&req); err != nil {
-		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{
-			"error": "invalid request body",
-		})
+		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "invalid request body"})
 	}
 
 	if req.BankTransactionID == "" {
-		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{
-			"error": "bankTransactionId is required",
-		})
+		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "bankTransactionId is required"})
+	}
+	if req.MidazTransactionCode == "" {
+		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "midazTransactionCode is required"})
 	}
 
-	if h.storageRepo == nil {
-		return c.Status(fiber.StatusOK).JSON(fiber.Map{
-			"status": "acknowledged",
-		})
+	if h.resolver == nil {
+		return h.unavailable(c)
 	}
 
-	// Idempotently record into processed_transactions
-	_ = h.storageRepo.RecordProcessedTransaction(c.Context(), &domain.ProcessedTransaction{
-		ConnectionID:         req.ConnectionID,
+	tx, err := h.resolver.MarkSettled(c.Context(), command.MarkSettledInput{
 		BankTransactionID:    req.BankTransactionID,
 		MidazTransactionCode: req.MidazTransactionCode,
-		Amount:               req.Amount,
-		CreditDebit:          req.CreditDebit,
+		ConnectionID:         req.ConnectionID,
 		Status:               req.Status,
-		SyncedAt:             time.Now().UTC(),
 	})
+	if err != nil {
+		return resolveError(c, err, tx)
+	}
 
 	return c.Status(fiber.StatusOK).JSON(fiber.Map{
 		"status":            "recorded",
 		"bankTransactionId": req.BankTransactionID,
+		"transaction":       tx,
 	})
+}
+
+func resolveError(c *fiber.Ctx, err error, tx *domain.ProcessedTransaction) error {
+	switch {
+	case errors.Is(err, command.ErrHeldTxNotFound):
+		return c.Status(fiber.StatusNotFound).JSON(fiber.Map{"error": err.Error()})
+	case errors.Is(err, command.ErrHeldTxNotAwaiting), errors.Is(err, command.ErrHeldTxConflict):
+		return c.Status(fiber.StatusConflict).JSON(fiber.Map{"error": err.Error(), "transaction": tx})
+	default:
+		return c.Status(fiber.StatusBadGateway).JSON(fiber.Map{"error": err.Error()})
+	}
 }

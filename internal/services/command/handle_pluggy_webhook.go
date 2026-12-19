@@ -110,43 +110,30 @@ func (uc *HandlePluggyWebhookUseCase) handleTransactionsCreated(ctx context.Cont
 
 	uc.logger.Infof("Fetched %d transactions from Pluggy webhook for account %s", len(txs), event.AccountID)
 
-	// 3. Ingest each transaction into Midaz Ledger with double-entry balancing
+	// 3. Ingest each transaction: post directly, or hold credits of reconciliation-enabled connections
+	ingestor := NewTransactionIngestor(uc.storageRepo, uc.midazClient)
 	syncedCount := 0
+	heldCount := 0
 	for _, tx := range txs {
-		processed, err := uc.storageRepo.IsTransactionProcessed(ctx, tx.ID)
+		outcome, err := ingestor.Ingest(ctx, conn, tx)
 		if err != nil {
-			uc.logger.Errorf("Failed to check transaction deduplication for %s: %v", tx.ID, err)
-			continue
+			uc.logger.Errorf("Failed to ingest transaction %s: %v", tx.ID, err)
 		}
-		if processed {
-			continue
+		switch outcome {
+		case IngestPosted:
+			syncedCount++
+		case IngestHeld:
+			heldCount++
 		}
-
-		midazTxCode := fmt.Sprintf("OFP-PLG-%s", tx.ID)
-		if err := uc.midazClient.PostDoubleEntryTransaction(ctx, tx, conn.MidazAccountAlias, conn.ClearingAccountAlias); err != nil {
-			uc.logger.Errorf("Failed to post double-entry transaction %s to Midaz: %v", tx.ID, err)
-			continue
-		}
-
-		_ = uc.storageRepo.RecordProcessedTransaction(ctx, &domain.ProcessedTransaction{
-			ConnectionID:         conn.ID,
-			BankTransactionID:    tx.ID,
-			MidazTransactionCode: midazTxCode,
-			Amount:               tx.Amount,
-			CreditDebit:          string(tx.CreditDebitType),
-			SyncedAt:             time.Now().UTC(),
-		})
-
-		syncedCount++
 	}
 
-	uc.logger.Infof("Successfully mirrored %d new transactions to Midaz from webhook", syncedCount)
+	uc.logger.Infof("Webhook ingestion: %d transaction(s) posted to Midaz, %d held awaiting reconciliation", syncedCount, heldCount)
 
 	// 4. Update sync checkpoint
 	_ = uc.storageRepo.SaveCheckpoint(ctx, &domain.SyncCheckpoint{
 		ConnectionID:  conn.ID,
 		Status:        "SUCCESS",
-		RecordsSynced: syncedCount,
+		RecordsSynced: syncedCount + heldCount,
 		LastSyncedAt:  time.Now().UTC(),
 	})
 

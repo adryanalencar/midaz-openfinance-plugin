@@ -15,7 +15,7 @@ func NewRouter(mh *ManifestHandler, sh *SyncHandler, wh *WebhookHandler, ph *Plu
 	app.Use(recover.New())
 	app.Use(cors.New(cors.Config{
 		AllowOrigins: "*",
-		AllowHeaders: "Origin, Content-Type, Accept, Authorization",
+		AllowHeaders: "Origin, Content-Type, Accept, Authorization, X-Internal-Token",
 	}))
 
 	// Health check
@@ -51,9 +51,15 @@ func NewRouter(mh *ManifestHandler, sh *SyncHandler, wh *WebhookHandler, ph *Plu
 		v1.Post("/connections/pluggy", ph.CreateConnection)
 	}
 
-	// Internal inter-plugin coordination endpoints
+	// Bank lines held until the external reconciler decides their Midaz source
 	if ih != nil {
-		v1.Post("/internal/transactions/mark-processed", ih.MarkProcessed)
+		v1.Get("/transactions/awaiting-reconciliation", ih.ListAwaitingReconciliation)
+
+		// Internal endpoints for the external reconciler (shared-token protected)
+		internal := v1.Group("/internal", RequireInternalToken(ih.token))
+		internal.Get("/transactions/awaiting-reconciliation", ih.ListAwaitingReconciliation)
+		internal.Post("/transactions/mark-processed", ih.MarkProcessed)
+		internal.Post("/transactions/:bankTransactionId/post", ih.PostHeld)
 	}
 
 	return app

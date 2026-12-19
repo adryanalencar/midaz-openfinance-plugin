@@ -33,7 +33,7 @@ func TestSaveConnection(t *testing.T) {
 		WithArgs(
 			conn.ID, conn.Provider, conn.BankCompe, conn.BankAccountID, conn.MidazAccountAlias,
 			conn.MotherAccountID, conn.MotherAccountAlias, conn.ReconciliationEnabled,
-			conn.ReconciliationReceivablesAccount, conn.MatcherContextID, conn.ClearingAccountAlias,
+			conn.ReconciliationReceivablesAccount, conn.ClearingAccountAlias,
 			conn.ConsentID, conn.AccessToken, conn.RefreshToken, conn.TokenExpiresAt, conn.Status,
 			sqlmock.AnyArg(), sqlmock.AnyArg(),
 		).
@@ -55,11 +55,11 @@ func TestListActiveConnections(t *testing.T) {
 	rows := sqlmock.NewRows([]string{
 		"id", "provider", "bank_compe", "bank_account_id", "midaz_account_alias",
 		"mother_account_id", "mother_account_alias", "reconciliation_enabled",
-		"reconciliation_receivables_account", "matcher_context_id", "clearing_account_alias",
+		"reconciliation_receivables_account", "clearing_account_alias",
 		"consent_id", "access_token", "refresh_token", "token_expires_at", "status", "created_at", "updated_at",
 	}).AddRow(
 		"conn-1", "openfinance", "341", "acc-100", "midaz_acc_1",
-		"", "", false, "", "", "@external/BRL:custom",
+		"", "", false, "", "@external/BRL:custom",
 		"consent-1", "token-1", "refresh-1", time.Now(), "ACTIVE", time.Now(), time.Now(),
 	)
 
@@ -121,7 +121,8 @@ func TestRecordProcessedTransaction(t *testing.T) {
 	}
 
 	mock.ExpectExec("INSERT INTO processed_transactions").
-		WithArgs(sqlmock.AnyArg(), tx.ConnectionID, tx.BankTransactionID, tx.MidazTransactionCode, 100.50, tx.CreditDebit, sqlmock.AnyArg()).
+		WithArgs(sqlmock.AnyArg(), tx.ConnectionID, tx.BankTransactionID, sqlmock.AnyArg(), "100.5", tx.CreditDebit,
+			domain.TxStatusPostedDirect, sqlmock.AnyArg(), sqlmock.AnyArg(), nil, sqlmock.AnyArg(), sqlmock.AnyArg()).
 		WillReturnResult(sqlmock.NewResult(1, 1))
 
 	err = repo.RecordProcessedTransaction(context.Background(), tx)
