@@ -26,8 +26,8 @@ func TestPostDoubleEntryTransactionInflow(t *testing.T) {
 		assert.Equal(t, "OFP-TX-INFLOW-01", payload["code"])
 
 		send := payload["send"].(map[string]any)
-		assert.Equal(t, float64(50000), send["value"]) // R$ 500.00 -> 50000
-		assert.Equal(t, float64(2), send["scale"])
+		assert.Equal(t, "500.00", send["value"]) // decimal string, not cents
+		assert.NotContains(t, send, "scale") // Midaz rejects scale (0053)
 
 		// Source must be @external
 		source := send["source"].(map[string]any)
@@ -79,7 +79,7 @@ func TestPostDoubleEntryTransactionOutflow(t *testing.T) {
 		assert.NoError(t, err)
 
 		send := payload["send"].(map[string]any)
-		assert.Equal(t, float64(12050), send["value"]) // R$ 120.50 -> 12050
+		assert.Equal(t, "120.50", send["value"])
 
 		// Source must be target account
 		source := send["source"].(map[string]any)

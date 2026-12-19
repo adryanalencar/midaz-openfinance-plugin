@@ -14,7 +14,6 @@ import (
 
 	"github.com/LerianStudio/midaz-plugin-openfinance/internal/bootstrap"
 	"github.com/LerianStudio/midaz-plugin-openfinance/internal/domain"
-	"github.com/shopspring/decimal"
 )
 
 const (
@@ -73,9 +72,6 @@ func (c *Client) PostDoubleEntryTransaction(ctx context.Context, tx domain.BankT
 	url := fmt.Sprintf("%s/v1/organizations/%s/ledgers/%s/transactions/json",
 		c.cfg.MidazTransactionURL, c.cfg.MidazOrganizationID, c.cfg.MidazLedgerID)
 
-	scale := int32(2)
-	integerValue := tx.Amount.Mul(decimal.NewFromInt(100)).IntPart()
-
 	clearingAlias := domain.ExternalBRLAccountAlias
 	if len(counterpartAlias) > 0 && strings.TrimSpace(counterpartAlias[0]) != "" {
 		clearingAlias = strings.TrimSpace(counterpartAlias[0])
@@ -107,8 +103,8 @@ func (c *Client) PostDoubleEntryTransaction(ctx context.Context, tx domain.BankT
 		},
 		"send": map[string]any{
 			"asset": "BRL",
-			"value": integerValue,
-			"scale": scale,
+			// Midaz v3 takes send.value as a decimal string ("123.45") and rejects "scale" (0053).
+			"value": tx.Amount.StringFixed(2),
 			"source": map[string]any{
 				"from": []map[string]any{
 					{
@@ -161,7 +157,8 @@ func (c *Client) PostDoubleEntryTransaction(ctx context.Context, tx domain.BankT
 	}
 
 	if resp.StatusCode != http.StatusCreated && resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("midaz transaction rejected: HTTP %d", resp.StatusCode)
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		return fmt.Errorf("midaz transaction rejected: HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
 	}
 
 	return nil
