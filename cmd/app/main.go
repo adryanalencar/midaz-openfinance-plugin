@@ -30,6 +30,11 @@ func main() {
 	// 3. Structured Logging (Zap)
 	logger := libZap.InitializeLogger()
 
+	// Fail fast on missing secrets (no insecure defaults)
+	if err := cfg.Validate(); err != nil {
+		logger.Fatalf("Invalid configuration: %v", err)
+	}
+
 	// 4. Initialize PostgreSQL Database, Run Migrations & Setup Repository
 	var storageRepo domain.StorageRepository
 	db, err := postgres.ConnectPostgres(cfg.PostgreSQLDSN())
@@ -87,12 +92,12 @@ func main() {
 	// 10. Setup Pluggy & Webhook Handlers
 	var webhookHandler *httpIn.WebhookHandler
 	var pluggyHandler *httpIn.PluggyHandler
-	if cfg.PluggyClientID != "" || cfg.Provider == "pluggy" {
+	if cfg.PluggyEnabled() {
 		pluggyClient, err := pluggy.NewPluggyClient(cfg)
 		if err == nil {
 			handlePluggyWebhookCmd := command.NewHandlePluggyWebhookUseCase(cfg, pluggyClient, storageRepo, midazClient, logger)
 			createPluggyConnCmd := command.NewCreatePluggyConnectionUseCase(pluggyClient, storageRepo, cfg)
-			webhookHandler = httpIn.NewWebhookHandler(handlePluggyWebhookCmd)
+			webhookHandler = httpIn.NewWebhookHandler(handlePluggyWebhookCmd, cfg.PluggyWebhookSecrets())
 			pluggyHandler = httpIn.NewPluggyHandler(pluggyClient, createPluggyConnCmd)
 			logger.Infof("Initialized Pluggy Connect & Webhook handlers")
 		}
@@ -101,7 +106,7 @@ func main() {
 	// 11. Setup HTTP In Adapters (Manifest + Sync + Webhooks + Pluggy + Internal + External + Health)
 	manifestHandler := httpIn.NewManifestHandler(cfg)
 	syncHandler := httpIn.NewSyncHandler(syncTransactionsCmd, getSyncStatusQuery)
-	internalHandler := httpIn.NewInternalHandler(storageRepo)
+	internalHandler := httpIn.NewInternalHandler(storageRepo).WithToken(cfg.InternalAPIToken)
 	externalHandler := httpIn.NewExternalHandler(midazClient)
 	router := httpIn.NewRouter(manifestHandler, syncHandler, webhookHandler, pluggyHandler, internalHandler, externalHandler)
 

@@ -54,7 +54,7 @@ func (m *MockStorageRepo) RecordProcessedTransaction(ctx context.Context, tx *do
 
 func TestInternalHandler_MarkProcessed(t *testing.T) {
 	repo := new(MockStorageRepo)
-	ih := NewInternalHandler(repo)
+	ih := NewInternalHandler(repo).WithToken(testInternalToken)
 	app := NewRouter(nil, nil, nil, nil, ih)
 
 	repo.On("RecordProcessedTransaction", mock.Anything, mock.MatchedBy(func(tx *domain.ProcessedTransaction) bool {
@@ -72,9 +72,43 @@ func TestInternalHandler_MarkProcessed(t *testing.T) {
 
 	req := httptest.NewRequest(http.MethodPost, "/v1/internal/transactions/mark-processed", bytes.NewBuffer(body))
 	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+testInternalToken)
 
 	resp, err := app.Test(req)
 	require.NoError(t, err)
 	assert.Equal(t, http.StatusOK, resp.StatusCode)
 	repo.AssertExpectations(t)
+}
+
+const testInternalToken = "internal-token-0123456789abcdef0123"
+
+func TestInternalHandler_RequiresToken(t *testing.T) {
+	body := []byte(`{"bankTransactionId":"OFP-1","status":"SETTLED_VIA_RECEIVABLES"}`)
+
+	cases := map[string]struct {
+		configured string
+		header     string
+	}{
+		"no header":             {configured: testInternalToken, header: ""},
+		"wrong token":           {configured: testInternalToken, header: "Bearer wrong"},
+		"token not configured":  {configured: "", header: "Bearer "},
+		"not configured, empty": {configured: "", header: ""},
+	}
+
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			repo := new(MockStorageRepo) // no expectations: the repo must never be touched
+			app := NewRouter(nil, nil, nil, nil, NewInternalHandler(repo).WithToken(tc.configured))
+
+			req := httptest.NewRequest(http.MethodPost, "/v1/internal/transactions/mark-processed", bytes.NewBuffer(body))
+			req.Header.Set("Content-Type", "application/json")
+			if tc.header != "" {
+				req.Header.Set("Authorization", tc.header)
+			}
+			resp, err := app.Test(req)
+			require.NoError(t, err)
+			assert.Equal(t, http.StatusUnauthorized, resp.StatusCode)
+			repo.AssertExpectations(t)
+		})
+	}
 }

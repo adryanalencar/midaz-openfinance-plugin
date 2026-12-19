@@ -1,6 +1,8 @@
 package in
 
 import (
+	"crypto/subtle"
+	"strings"
 	"time"
 
 	"github.com/LerianStudio/midaz-plugin-openfinance/internal/domain"
@@ -10,6 +12,30 @@ import (
 
 type InternalHandler struct {
 	storageRepo domain.StorageRepository
+	token       string
+}
+
+// WithToken sets the shared secret required on every /v1/internal/* request.
+// Without a token the internal routes reject all calls (fail closed).
+func (h *InternalHandler) WithToken(token string) *InternalHandler {
+	h.token = token
+	return h
+}
+
+// RequireToken authenticates internal callers with "Authorization: Bearer <token>"
+// (or "X-Internal-Token"), compared in constant time.
+func (h *InternalHandler) RequireToken(c *fiber.Ctx) error {
+	got := strings.TrimSpace(c.Get("X-Internal-Token"))
+	if got == "" {
+		auth := strings.TrimSpace(c.Get(fiber.HeaderAuthorization))
+		if len(auth) > 7 && strings.EqualFold(auth[:7], "bearer ") {
+			got = strings.TrimSpace(auth[7:])
+		}
+	}
+	if h.token == "" || got == "" || subtle.ConstantTimeCompare([]byte(got), []byte(h.token)) != 1 {
+		return c.Status(fiber.StatusUnauthorized).JSON(fiber.Map{"error": "unauthorized"})
+	}
+	return c.Next()
 }
 
 func NewInternalHandler(storageRepo domain.StorageRepository) *InternalHandler {
