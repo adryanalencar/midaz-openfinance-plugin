@@ -10,6 +10,18 @@ const api = axios.create({
   }
 });
 
+// Turns an axios error into an Error carrying the backend message, so the UI can show it as is.
+function toApiError(err, fallback) {
+  const data = err?.response?.data;
+  const message = (data && (data.error || data.message)) || err?.message || fallback;
+  const apiError = new Error(message);
+  apiError.status = err?.response?.status;
+  return apiError;
+}
+
+// Connecting creates accounts in Midaz and calls Pluggy several times: allow more than the default timeout.
+const CONNECT_TIMEOUT_MS = 30000;
+
 const MOCK_BANK_ACCOUNTS = [
   {
     id: '018f9211-5b72-74ba-9132-e018d9f1092a',
@@ -146,6 +158,52 @@ const MOCK_TRANSACTIONS = [
 ];
 
 export const openfinanceApi = {
+  // Mother accounts (client CNPJ accounts) that Open Finance accounts are created under.
+  async getMotherAccounts() {
+    try {
+      const response = await api.get('/v1/mother-accounts');
+      return response.data?.items || [];
+    } catch (err) {
+      throw toApiError(err, 'Não foi possível carregar as contas mãe');
+    }
+  },
+
+  async createPluggyConnectToken() {
+    try {
+      const response = await api.post('/v1/connect-token/pluggy', {});
+      if (!response.data?.accessToken) {
+        throw new Error('O servidor não devolveu o token do Pluggy');
+      }
+      return response.data.accessToken;
+    } catch (err) {
+      throw toApiError(err, 'Não foi possível iniciar a conexão com o Pluggy');
+    }
+  },
+
+  async getPluggyItemAccounts(itemId) {
+    try {
+      const response = await api.get(`/v1/pluggy/items/${encodeURIComponent(itemId)}/accounts`, {
+        timeout: CONNECT_TIMEOUT_MS
+      });
+      return response.data;
+    } catch (err) {
+      throw toApiError(err, 'Não foi possível listar as contas do banco conectado');
+    }
+  },
+
+  /**
+   * Creates the connection. Send either motherAccountId (existing) or newMotherAccount ({ name, document, alias? }).
+   * Returns { connection, motherAccount, motherAccountCreated, subAccount }.
+   */
+  async createPluggyConnection(payload) {
+    try {
+      const response = await api.post('/v1/connections/pluggy', payload, { timeout: CONNECT_TIMEOUT_MS });
+      return response.data;
+    } catch (err) {
+      throw toApiError(err, 'Não foi possível criar a conexão');
+    }
+  },
+
   async getStatus() {
     try {
       const response = await api.get('/v1/sync/status');

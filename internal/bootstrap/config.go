@@ -43,6 +43,8 @@ type Config struct {
 	MidazAuthToken      string `env:"MIDAZ_AUTH_TOKEN" default:""`
 	// TTL (seconds) of the X-Idempotency key kept by Midaz in Redis. 0 = DefaultMidazIdempotencyTTLSeconds.
 	MidazIdempotencyTTLSeconds int `env:"MIDAZ_IDEMPOTENCY_TTL_SECONDS" default:"86400"`
+	// Account type used for mother accounts and Open Finance subaccounts created on connect
+	MidazAccountType string `env:"MIDAZ_ACCOUNT_TYPE" default:"deposit"`
 
 	// Direct Open Finance Settings
 	OpenFinanceEnvironment   string `env:"OPENFINANCE_ENVIRONMENT" default:"sandbox"`

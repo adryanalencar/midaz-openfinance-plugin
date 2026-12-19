@@ -57,6 +57,13 @@ type PluggyItem struct {
 	LastUpdatedAt   *time.Time `json:"lastUpdatedAt,omitempty"`
 	Error           *ItemError `json:"error,omitempty"`
 	ClientUserID    string     `json:"clientUserId,omitempty"`
+	Connector       *Connector `json:"connector,omitempty"`
+}
+
+// Connector identifies the financial institution behind an item.
+type Connector struct {
+	ID   int    `json:"id"`
+	Name string `json:"name"`
 }
 
 // ItemError contains error details when an item synchronization fails.

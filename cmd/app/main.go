@@ -91,14 +91,14 @@ func main() {
 	var pluggyHandler *httpIn.PluggyHandler
 	if cfg.PluggyEnabled() {
 		pluggyClient, err := pluggy.NewPluggyClient(cfg)
-		if err == nil {
+		if err != nil {
+			logger.Errorf("Pluggy client initialization failed; Pluggy endpoints are disabled: %v", err)
+		} else {
 			handlePluggyWebhookCmd := command.NewHandlePluggyWebhookUseCase(cfg, pluggyClient, storageRepo, midazClient, logger)
-			createPluggyConnCmd := command.NewCreatePluggyConnectionUseCase(pluggyClient, storageRepo, cfg).WithLogger(logger)
+			createPluggyConnCmd := command.NewCreatePluggyConnectionUseCase(pluggyClient, midazClient, storageRepo, cfg)
 			webhookHandler = httpIn.NewWebhookHandler(handlePluggyWebhookCmd, cfg.PluggyWebhookSecrets())
 			pluggyHandler = httpIn.NewPluggyHandler(pluggyClient, createPluggyConnCmd)
 			logger.Infof("Initialized Pluggy Connect & Webhook handlers")
-		} else {
-			logger.Errorf("Pluggy client initialization failed; Pluggy Connect & Webhook handlers are disabled: %v", err)
 		}
 	}
 
@@ -110,7 +110,9 @@ func main() {
 		resolveHeldCmd = command.NewResolveHeldTransactionUseCase(heldStorage, midazClient)
 	}
 	internalHandler := httpIn.NewInternalHandler(heldStorage, resolveHeldCmd, cfg.InternalAPIToken)
+	motherAccountHandler := httpIn.NewMotherAccountHandler(midazClient)
 	router := httpIn.NewRouter(manifestHandler, syncHandler, webhookHandler, pluggyHandler, internalHandler)
+	motherAccountHandler.Register(router)
 
 	// 11. Start Service with graceful shutdown
 	service := &bootstrap.Service{
