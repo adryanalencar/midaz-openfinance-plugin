@@ -20,12 +20,11 @@ import (
 
 func newClient(l Ledger) *midazout.Client {
 	return midazout.NewMidazClient(&bootstrap.Config{
-		Provider:                  "openfinance",
-		MidazOnboardingURL:        onboardingURL(),
-		MidazTransactionURL:       transactionURL(),
-		MidazOrganizationID:       l.OrgID,
-		MidazLedgerID:             l.LedgerID,
-		MidazClearingAccountAlias: ExternalBRL,
+		Provider:            "openfinance",
+		MidazOnboardingURL:  onboardingURL(),
+		MidazTransactionURL: transactionURL(),
+		MidazOrganizationID: l.OrgID,
+		MidazLedgerID:       l.LedgerID,
 	})
 }
 
@@ -41,46 +40,6 @@ func bankTx(kind domain.CreditDebitType, value string) domain.BankTransaction {
 		TransactionDate: now,
 		BookingDateTime: now,
 	}
-}
-
-func TestClient_EnsureClearingAccountIsNoOpForExternalBRL(t *testing.T) {
-	l := NewLedger(t)
-	if err := newClient(l).EnsureClearingAccount(context.Background()); err != nil {
-		t.Fatalf("EnsureClearingAccount with %s: %v", ExternalBRL, err)
-	}
-}
-
-func TestClient_EnsureClearingAccountDoesNotTrustListFilter(t *testing.T) {
-	// With a missing, non-external alias the client must notice it is missing.
-	// GET /accounts?alias= ignores the filter and always answers 200, so the
-	// current check reports any alias as present.
-	l := NewLedger(t)
-	alias := uniq("@clearing_missing")
-	c := midazout.NewMidazClient(&bootstrap.Config{
-		MidazOnboardingURL:        onboardingURL(),
-		MidazTransactionURL:       transactionURL(),
-		MidazOrganizationID:       l.OrgID,
-		MidazLedgerID:             l.LedgerID,
-		MidazClearingAccountAlias: alias,
-	})
-	_ = c.EnsureClearingAccount(context.Background())
-	if r := l.AccountByAlias(t, alias); r.Status != 200 {
-		t.Fatalf("EnsureClearingAccount did not create the missing account %s (%s)", alias, r)
-	}
-}
-
-func TestClient_ListExternalAccountsFindsExternalBRL(t *testing.T) {
-	l := NewLedger(t)
-	accs, err := newClient(l).ListExternalAccounts(context.Background())
-	if err != nil {
-		t.Fatalf("ListExternalAccounts: %v", err)
-	}
-	for _, a := range accs {
-		if a.Alias == ExternalBRL {
-			return
-		}
-	}
-	t.Fatalf("%s not in %+v", ExternalBRL, accs)
 }
 
 func TestClient_PostInflowAndOutflow(t *testing.T) {

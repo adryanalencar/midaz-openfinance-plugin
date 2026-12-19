@@ -52,7 +52,7 @@ export default function DashboardView() {
 
   const tabs = [
     { label: 'Todos os Lançamentos', value: 'all' },
-    { label: 'Vendas no Cartão', value: 'matcher' },
+    { label: 'Vendas no Cartão', value: 'reconciliation' },
     { label: 'Depósitos e PIX', value: 'direct' }
   ];
 
@@ -98,7 +98,7 @@ export default function DashboardView() {
   };
 
   const filteredTransactions = transactions.filter((tx) => {
-    if (activeTab === 'matcher') return tx.reconciliationFlag;
+    if (activeTab === 'reconciliation') return tx.reconciliationFlag;
     if (activeTab === 'direct') return !tx.reconciliationFlag;
     return true;
   });
