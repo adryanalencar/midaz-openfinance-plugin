@@ -367,7 +367,11 @@ func (c *PluggyClient) FetchTransactionsFromLink(ctx context.Context, link strin
 
 	txs := make([]domain.BankTransaction, 0, len(pageResp.Results))
 	for _, raw := range pageResp.Results {
-		txs = append(txs, mapRawTransaction(raw, ""))
+		tx, err := mapRawTransaction(raw, "")
+		if err != nil {
+			return nil, nil, err
+		}
+		txs = append(txs, tx)
 	}
 
 	return txs, pageResp.Next, nil
@@ -418,7 +422,11 @@ func (c *PluggyClient) fetchTransactionsURL(ctx context.Context, accountID, reqU
 
 	txs := make([]domain.BankTransaction, 0, len(pageResp.Results))
 	for _, raw := range pageResp.Results {
-		txs = append(txs, mapRawTransaction(raw, accountID))
+		tx, err := mapRawTransaction(raw, accountID)
+		if err != nil {
+			return nil, err
+		}
+		txs = append(txs, tx)
 	}
 
 	return &domain.TransactionPage{
@@ -429,7 +437,7 @@ func (c *PluggyClient) fetchTransactionsURL(ctx context.Context, accountID, reqU
 	}, nil
 }
 
-func mapRawTransaction(raw RawPluggyTransaction, defaultAccountID string) domain.BankTransaction {
+func mapRawTransaction(raw RawPluggyTransaction, defaultAccountID string) (domain.BankTransaction, error) {
 	amountDec := decimal.NewFromFloat(raw.Amount).Abs()
 
 	creditDebit := domain.CreditDebitCredit
@@ -439,7 +447,11 @@ func mapRawTransaction(raw RawPluggyTransaction, defaultAccountID string) domain
 
 	dt, parseErr := time.Parse(time.RFC3339, raw.Date)
 	if parseErr != nil {
-		dt, _ = time.Parse("2006-01-02", raw.Date)
+		var fallbackErr error
+		dt, fallbackErr = time.Parse("2006-01-02", raw.Date)
+		if fallbackErr != nil {
+			return domain.BankTransaction{}, fmt.Errorf("pluggy: invalid date %q for transaction %s: %w", raw.Date, raw.ID, parseErr)
+		}
 	}
 
 	return domain.BankTransaction{
@@ -452,7 +464,7 @@ func mapRawTransaction(raw RawPluggyTransaction, defaultAccountID string) domain
 		Currency:        raw.Currency,
 		TransactionDate: dt,
 		BookingDateTime: dt,
-	}
+	}, nil
 }
 
 // HealthCheck validates connectivity and active credentials with the Pluggy API.

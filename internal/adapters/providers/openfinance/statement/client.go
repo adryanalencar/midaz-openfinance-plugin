@@ -122,14 +122,15 @@ func (c *Client) FetchTransactions(ctx context.Context, token, accountID string,
 
 	domainTxs := make([]domain.BankTransaction, 0, len(txResponse.Data))
 	for _, raw := range txResponse.Data {
-		amount, parseErr := decimal.NewFromString(raw.TransactionAmount.Amount)
-		if parseErr != nil {
-			amount = decimal.Zero
+		amount, err := decimal.NewFromString(raw.TransactionAmount.Amount)
+		if err != nil {
+			// Never fall back to zero: a zero-amount posting would silently corrupt the ledger.
+			return nil, fmt.Errorf("invalid amount %q for transaction %s: %w", raw.TransactionAmount.Amount, raw.TransactionID, err)
 		}
 
-		dt, parseErr := time.Parse(time.RFC3339Nano, raw.TransactionDateTime)
-		if parseErr != nil {
-			dt, _ = time.Parse("2006-01-02T15:04:05Z", raw.TransactionDateTime)
+		dt, err := parseTransactionDateTime(raw.TransactionDateTime)
+		if err != nil {
+			return nil, fmt.Errorf("invalid transactionDateTime for transaction %s: %w", raw.TransactionID, err)
 		}
 
 		domainTxs = append(domainTxs, domain.BankTransaction{
@@ -201,8 +202,14 @@ func (c *Client) FetchCurrentTransactions(ctx context.Context, token, accountID 
 
 	domainTxs := make([]domain.BankTransaction, 0, len(txResponse.Data))
 	for _, raw := range txResponse.Data {
-		amount, _ := decimal.NewFromString(raw.TransactionAmount.Amount)
-		dt, _ := time.Parse(time.RFC3339Nano, raw.TransactionDateTime)
+		amount, err := decimal.NewFromString(raw.TransactionAmount.Amount)
+		if err != nil {
+			return nil, fmt.Errorf("invalid amount %q for transaction %s: %w", raw.TransactionAmount.Amount, raw.TransactionID, err)
+		}
+		dt, err := parseTransactionDateTime(raw.TransactionDateTime)
+		if err != nil {
+			return nil, fmt.Errorf("invalid transactionDateTime for transaction %s: %w", raw.TransactionID, err)
+		}
 
 		domainTxs = append(domainTxs, domain.BankTransaction{
 			ID:              raw.TransactionID,
@@ -223,6 +230,18 @@ func (c *Client) FetchCurrentTransactions(ctx context.Context, token, accountID 
 		TotalPages:   txResponse.Meta.TotalPages,
 		TotalRecords: txResponse.Meta.TotalRecords,
 	}, nil
+}
+
+// parseTransactionDateTime accepts RFC3339 (with or without fractional seconds).
+func parseTransactionDateTime(raw string) (time.Time, error) {
+	dt, err := time.Parse(time.RFC3339Nano, raw)
+	if err == nil {
+		return dt, nil
+	}
+	if dt, err2 := time.Parse("2006-01-02T15:04:05Z", raw); err2 == nil {
+		return dt, nil
+	}
+	return time.Time{}, fmt.Errorf("unparseable date %q: %w", raw, err)
 }
 
 // doWithRetry executes HTTP requests with automatic handling of 429 Too Many Requests
