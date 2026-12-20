@@ -15,10 +15,8 @@ The plugin supports dual operational modes:
 - [Card Receivables Reconciliation & Inter-Plugin Protocol](#card-receivables-reconciliation--inter-plugin-protocol)
   - [The Double-Credit Hazard & Architectural Challenge](#1-the-double-credit-hazard--architectural-challenge)
   - [Multi-Tenant Subaccount Topology in Midaz](#2-multi-tenant-subaccount-topology-in-midaz)
-  - [The reconciliation_enabled Decision Tree](#3-the-reconciliation_enabled-decision-tree)
-  - [End-to-End Choreography (Sequence Diagram)](#4-end-to-end-choreography-sequence-diagram)
-  - [Detailed Payload Examples](#5-detailed-payload-examples)
-  - [Fallback & Unmatched Items Policy](#6-fallback--unmatched-items-policy)
+  - [The reconciliation_enabled rule](#3-the-reconciliation_enabled-rule)
+  - [API for held lines](#4-api-for-held-lines)
 - [Operational Architecture](#operational-architecture)
 - [Database Governance & Migrations](#database-governance--migrations)
 - [Setup & Configuration](#setup--configuration)
@@ -42,13 +40,13 @@ The plugin supports dual operational modes:
 ## Core Capabilities
 
 - **Strict V1 Scope (Read-Only Mirroring):** Focuses entirely on bank statement line mirroring and continuous ledger synchronization. No payment initiation risk in V1.
-- **Double-Entry Balance Guarantees:** Every bank deposit or withdrawal is balanced against a dedicated external clearing account (`@external/BRL:openfinance`).
-- **Card Receivables Cross-Reconciliation:** Native inter-plugin protocol with `midaz-plugin-receivables` and **Matcher 6**. Accounts flagged with `reconciliation_enabled: true` coordinate card acquirer deposits to be settled from accrued receivables wallets rather than external clearing, eliminating the double-credit hazard.
-- **Multi-Tenant Mother Account Hierarchy:** Supports structuring mirrored bank accounts as direct subaccounts under a merchant's Master CNPJ profile (`parentAccountId = mother_account_id`), mapped 1:1 to dedicated Matcher 6 tenants.
+- **Double-Entry Balance Guarantees:** Every bank deposit or withdrawal is balanced against Midaz's single auto-created external account (`@external/BRL`); the origin goes in the `origin`/`provider` metadata.
+- **Hold for reconciliation:** On connections flagged with `reconciliation_enabled: true`, deposits are held (not posted) until the external Arcv reconciler decides their Midaz source, so acquirer deposits can be settled from the receivables wallet instead of external clearing, eliminating the double-credit hazard.
+- **Multi-Tenant Mother Account Hierarchy:** Supports structuring mirrored bank accounts as direct subaccounts under a merchant's Master CNPJ profile (`parentAccountId = mother_account_id`).
 - **Mathematical Decimal Precision:** Zero floating-point rounding errors. Uses fixed-point scaling (`shopspring/decimal`) converted to integer amounts with `scale: 2`.
 - **Real-Time Webhook Ingestion:** Ingests statements instantaneously upon Pluggy webhook notifications (`transactions/created`) using modern v2 cursor-based pagination (`/v2/transactions`).
 - **Autonomous Background Worker:** Periodic fallback worker (`SyncWorker`) ensuring statement continuity for all active connections even if webhooks fail.
-- **Idempotency & Deduplication:** Prevents duplicate postings in Midaz using deterministic transaction codes (`OFP-<txId>` / `OFP-PLG-<txId>`) and persistent hash indexing in PostgreSQL (`processed_transactions`).
+- **Idempotency & Deduplication:** Every path (worker, manual sync, Pluggy webhook) checks `processed_transactions` before posting, and every Midaz transaction is sent with a deterministic `X-Idempotency: ofp:<txId>` header (TTL from `MIDAZ_IDEMPOTENCY_TTL_SECONDS`, default 24h). The Midaz code is `OFP-<txId>`; Midaz does not enforce uniqueness on `code`, and a 409 from Midaz means the idempotency key is locked, not that the transaction exists.
 - **Automated Database Governance:** Embedded `golang-migrate` engine runs on application boot with PostgreSQL advisory locks, guaranteeing schema synchronization across single or multi-replica deployments.
 - **Midaz Console Dynamic Discovery:** Exposes `GET /api/manifest` allowing the plugin to mount dynamically inside the Midaz Console frontend.
 
@@ -60,20 +58,20 @@ In financial accounting with Midaz, all transactions must satisfy the fundamenta
 
 $$\sum \text{Debits} = \sum \text{Credits}$$
 
-To reflect real-world bank statements where money enters or leaves the banking institution, the plugin provisions a dedicated clearing account:
-* **Account Alias:** `@external/BRL:openfinance`
+To reflect real-world bank statements where money enters or leaves the banking institution, the plugin balances every line against the external account Midaz creates itself (never provisioned by the plugin):
+* **Account Alias:** `@external/BRL`
 * **Account Type:** `external` *(allows negative liability balances representing external liquidity)*
 
 ```mermaid
 flowchart LR
     subgraph Inflow["Bank Inflow (CREDITO - Deposit / Pix In)"]
         direction LR
-        ExtIn["@external/BRL:openfinance\n(Source - Debit)"] -->|Amount: R$ 1.500,00| MidazIn["@user/checking_account\n(Destination - Credit)"]
+        ExtIn["@external/BRL\n(Source - Debit)"] -->|Amount: R$ 1.500,00| MidazIn["@user_checking_account\n(Destination - Credit)"]
     end
 
     subgraph Outflow["Bank Outflow (DEBITO - Payment / Pix Out)"]
         direction LR
-        MidazOut["@user/checking_account\n(Source - Debit)"] -->|Amount: R$ 250,00| ExtOut["@external/BRL:openfinance\n(Destination - Credit)"]
+        MidazOut["@user_checking_account\n(Source - Debit)"] -->|Amount: R$ 250,00| ExtOut["@external/BRL\n(Destination - Credit)"]
     end
 ```
 
@@ -89,20 +87,20 @@ $$\text{Scaled Amount} = \text{Round}(\text{Decimal} \times 10^{\text{scale}}) \
 
 When operating in an integrated enterprise banking environment:
 1. **Plugin Receivables** ingests card sales on $D+0$ across multiple acquirers (SumUp, PagBank) and records future claims:
-   $$\text{Midaz: } \texttt{@acquirer/sumup} \overset{\text{pending: true}}{\longrightarrow} \texttt{@merchant\_alpha/receivables}$$
+   $$\text{Midaz: } \texttt{@acquirer_sumup} \overset{\text{pending: true}}{\longrightarrow} \texttt{@merchant\_alpha\_receivables}$$
 2. **Plugin Open Finance** monitors the merchant's real bank statements. When the acquirer pays the net settlement ($D+30$), its default behavior would be:
-   $$\text{Midaz: } \texttt{@external/BRL:openfinance} \longrightarrow \texttt{@merchant\_alpha/bank\_sicredi}$$
+   $$\text{Midaz: } \texttt{@external/BRL} \longrightarrow \texttt{@merchant\_alpha\_bank\_sicredi}$$
 
 **The Collision:** If both plugins operate in silos without cross-coordination:
-* The merchant receives liquid funds in `@merchant_alpha/bank_sicredi` credited from the external universe.
-* The future claims in `@merchant_alpha/receivables` remain pending forever.
+* The merchant receives liquid funds in `@merchant_alpha_bank_sicredi` credited from the external universe.
+* The future claims in `@merchant_alpha_receivables` remain pending forever.
 * **Result:** The ledger inflates the money supply, balances are duplicated, and the receivables agenda is never extinguished!
 
 ```mermaid
 flowchart TD
     subgraph Collision_Problem["The Siloed Collision (Double-Credit Hazard)"]
-        D0_Sale["Venda de Cartao D+0"] -->|"Cria Recebivel Pendente"| REC_Acc["@merchant/receivables (R$ 300,00)"]
-        Bank_Deposit["Deposito da Adquirente D+30"] -->|"Open Finance Espelha Direto"| Bank_Acc["@merchant/bank_sicredi (R$ 300,00)"]
+        D0_Sale["Venda de Cartao D+0"] -->|"Cria Recebivel Pendente"| REC_Acc["@merchant_receivables (R$ 300,00)"]
+        Bank_Deposit["Deposito da Adquirente D+30"] -->|"Open Finance Espelha Direto"| Bank_Acc["@merchant_bank_sicredi (R$ 300,00)"]
         REC_Acc -.->|"NUNCA BAIXADO! Saldo Duplicado"| Danger["Distorcao Contabil e Inflacao de Saldo"]
     end
 ```
@@ -116,24 +114,24 @@ To ensure strict tenant isolation, multi-CNPJ segregation, and full traceability
 ```mermaid
 flowchart TD
     subgraph Universal_Scope["Universal Fiat & Liquidity Accounts"]
-        EXT_UNIVERSAL["@external/BRL:universal (type: external - Fonte Universal)"]
-        ACQ_SUMUP["@acquirer/sumup (type: deposit - Liquidez SumUp)"]
-        EXT_OF["@external/BRL:openfinance (type: external - Compensacao Geral)"]
+        EXT_UNIVERSAL["@external/BRL (type: external - Fonte Universal)"]
+        ACQ_SUMUP["@acquirer_sumup (type: deposit - Liquidez SumUp)"]
+        EXT_OF["@external/BRL (type: external - Compensacao Geral)"]
         EXT_UNIVERSAL -->|"1. Funding D+0"| ACQ_SUMUP
     end
 
-    subgraph Merchant_Portfolio["Merchant Portfolio (@merchant_alpha - Tenant Matcher 6)"]
+    subgraph Merchant_Portfolio["Merchant Portfolio (@merchant_alpha)"]
         MOTHER["@merchant_alpha (Mother Account Master - type: deposit)"]
         
         subgraph Open_Finance_Subaccounts["Open Finance (Contas Espelhadas)"]
-            BANK_SICREDI["@merchant_alpha/bank_sicredi (type: deposit | parent: @merchant_alpha)"]
-            BANK_ITAU["@merchant_alpha/bank_itau (type: deposit | parent: @merchant_alpha)"]
+            BANK_SICREDI["@merchant_alpha_bank_sicredi (type: deposit | parent: @merchant_alpha)"]
+            BANK_ITAU["@merchant_alpha_bank_itau (type: deposit | parent: @merchant_alpha)"]
         end
 
         subgraph Receivables_Subaccounts["Receivables Plugin (Agenda & Taxas)"]
-            REC_WALLET["@merchant_alpha/receivables (type: creditCard | parent: @merchant_alpha)"]
-            MDR_REV["@merchant_alpha/receivables/mdr_revenue (type: revenue | parent: @merchant_alpha/receivables)"]
-            FEES_SUB["@merchant_alpha/receivables/fees (type: deposit | parent: @merchant_alpha/receivables)"]
+            REC_WALLET["@merchant_alpha_receivables (type: creditCard | parent: @merchant_alpha)"]
+            MDR_REV["@merchant_alpha_receivables_mdr (type: revenue | parent: @merchant_alpha_receivables)"]
+            FEES_SUB["@merchant_alpha_receivables_fees (type: deposit | parent: @merchant_alpha_receivables)"]
             REC_WALLET --> MDR_REV
             REC_WALLET --> FEES_SUB
         end
@@ -152,110 +150,46 @@ flowchart TD
 
 ---
 
-### 3. The `reconciliation_enabled` Decision Tree
+### 3. The `reconciliation_enabled` rule
 
-When Open Finance ingests a bank transaction:
+This plugin does not talk to any reconciliation engine. The external Arcv reconciler orchestrates
+the reconciliation and calls this plugin's internal API.
+
+* Connection **without** `reconciliation_enabled`: every line is posted to Midaz right away
+  (credits come from `@external/BRL`).
+* Connection **with** `reconciliation_enabled`:
+  * **Debits** are posted right away.
+  * **Credits (deposits) are NOT posted.** They are stored with status `AWAITING_RECONCILIATION`
+    and stay there, with no timeout, until the reconciler decides. If the deposit is paired with
+    receivables, its Midaz source must be the receivables account, and a Midaz transaction
+    cannot have its source changed afterwards, so nothing is posted before the decision.
 
 ```mermaid
 flowchart TD
-    TxIn["Transacao Bancaria Ingerida pelo Open Finance"] --> IsCredit{"Tipo da Transacao?"}
-    
-    IsCredit -->|"DEBITO / Saida"| PostDirectDebit["Post Imediato no Midaz: @merchant/bank_sicredi para @external/BRL:openfinance"]
-    
-    IsCredit -->|"CREDITO / Entrada"| CheckFlag{"reconciliation_enabled == true?"}
-    
-    CheckFlag -->|"Nao / false"| PostDirectCredit["Post Imediato no Midaz: @external/BRL:openfinance para @merchant/bank_sicredi"]
-    
-    CheckFlag -->|"Sim / true"| CheckDesc{"Descricao contem indicio de adquirente? (SUMUP, PAGSEGURO, CIELO, STONE)"}
-    
-    CheckDesc -->|"Nao / Deposito Comum"| PostDirectCredit
-    
-    CheckDesc -->|"Sim / Deposito de Adquirente"| PushToMatcher["NAO LANCAR NO MIDAZ! Upload no Matcher 6 (Fonte B)"]
-    
-    PushToMatcher --> AwaitMatch["Aguardar Batimento do Matcher 6"]
-    AwaitMatch --> MatchSuccess["Matcher 6 Aprova Batimento com a Agenda"]
-    MatchSuccess --> SettleTransfer["Receivables Executa Liquidacao: @receivables para @bank_sicredi"]
-    SettleTransfer --> HandshakeACK["Receivables envia Handshake: POST /v1/internal/transactions/mark-processed"]
-    HandshakeACK --> MarkSettled["Open Finance marca status: SETTLED_VIA_RECEIVABLES"]
+    Line["Bank line (sync worker, manual sync or Pluggy webhook)"] --> Dup{"Already ingested?"}
+    Dup -->|Yes| Skip["Skip"]
+    Dup -->|No| Flag{"Credit on a connection with reconciliation_enabled?"}
+    Flag -->|No| Post["Post to Midaz now (counterpart = @external/BRL)"]
+    Flag -->|Yes| Hold["Store as AWAITING_RECONCILIATION (no Midaz posting)"]
+    Hold --> Decision{"Reconciler decision"}
+    Decision -->|"Paired with receivables"| Settle["Receivables plugin posts receivables -> bank account, then mark-processed here (SETTLED_VIA_RECEIVABLES)"]
+    Decision -->|"Not a receivable / other source"| Release["POST /v1/internal/transactions/{id}/post here (POSTED_AFTER_RECONCILIATION)"]
 ```
 
----
+### 4. API for held lines
 
-### 4. End-to-End Choreography (Sequence Diagram)
+Internal routes require `Authorization: Bearer <INTERNAL_API_TOKEN>` (the same token configured in
+the receivables plugin and in the Arcv reconciler; required at startup, min 32 chars). Any other call gets `401`.
 
-```mermaid
-sequenceDiagram
-    autonumber
-    participant OF as Plugin Open Finance (:8085)
-    participant REC as Plugin Receivables (:8086)
-    participant MAT as Matcher 6 (:4018)
-    participant MID as Midaz Ledger Core
+| Method | Route | Purpose |
+| --- | --- | --- |
+| `GET` | `/v1/transactions/awaiting-reconciliation?connectionId=&limit=&offset=` | List held credits (also under `/v1/internal/...`) |
+| `POST` | `/v1/internal/transactions/{bankTransactionId}/post` | Post a held line. Body `{"sourceAccountAlias": "@merchant_receivables"}`; omit it to use `@external/BRL` |
+| `POST` | `/v1/internal/transactions/mark-processed` | Record that a held line was posted elsewhere. Body `{"bankTransactionId", "midazTransactionCode", "status"?}` |
 
-    Note over OF,REC: Configuracao: Mother Account (@merchant_alpha) & Subcontas
-    OF->>MAT: Provisiona Context do Tenant (ctx_merchant_alpha)
-    REC->>MAT: Upload Fonte A: Parcelas a Vencer da Agenda
-
-    Note over OF,MAT: D+X Sincronizacao Bancaria (Extrato Sicredi)
-    OF->>OF: Pluggy detecta credito de R$ 250,10 da SumUp
-    alt reconciliation_enabled == true
-        OF->>MAT: Upload Fonte B: Linha do Extrato (ctx_merchant_alpha)
-        Note over MAT: Matcher 6 Cruza 1 Deposito com 3 Recebiveis (R$ 300,00) - R$ 49,90 (Aluguel POS)
-        MAT->>REC: Webhook: Approved Match (Bank Deposit + 3 Receivables + Aluguel)
-        loop Para cada recebivel conciliado
-            REC->>MID: POST /transactions/{id}/commit (Libera on-hold no Midaz)
-        end
-        REC->>MID: POST /transactions (Atomic N:M Transfer: @receivables -> @bank_sicredi + @receivables/fees)
-        REC->>OF: POST /v1/internal/transactions/mark-processed (Handshake ACK)
-        OF->>OF: Registra status: SETTLED_VIA_RECEIVABLES (Deduplica para sempre)
-    else reconciliation_enabled == false
-        OF->>MID: Post direto: @external/BRL:openfinance -> @merchant/bank_sicredi
-    end
-```
-
----
-
-### 5. Detailed Payload Examples
-
-#### Connection Configuration with Reconciliation Schema:
-```json
-{
-  "accountId": "a3b9f4e2-9d8a-4c7b-8e1f-2a3b4c5d6e7f",
-  "midazAccountAlias": "@merchant_alpha/bank_sicredi",
-  "motherAccountId": "01948df2-mother-0001",
-  "motherAccountAlias": "@merchant_alpha",
-  "reconciliationEnabled": true,
-  "reconciliationReceivablesAccount": "@merchant_alpha/receivables",
-  "matcherContextId": "ctx_merchant_alpha"
-}
-```
-
-#### Handshake Contract (`POST /v1/internal/transactions/mark-processed`):
-```json
-{
-  "bankTransactionId": "OFP-SICREDI-998877",
-  "midazTransactionCode": "MIDAZ-MULTI-777",
-  "status": "SETTLED_VIA_RECEIVABLES"
-}
-```
-
-#### Response:
-```json
-{
-  "status": "recorded",
-  "bankTransactionId": "OFP-SICREDI-998877"
-}
-```
-
----
-
-### 6. Fallback & Unmatched Items Policy
-* If a bank credit line marked for reconciliation is not matched after a configurable SLA (e.g. 7 days):
-  * **Option 1 (Auto-Release):** Released as a generic deposit from `@external/BRL:openfinance` into `@merchant/bank_sicredi` with metadata `"reconciliation_status": "UNMATCHED_FALLBACK"`.
-  * **Option 2 (Manual Review):** Kept in a manual dispute queue on Matcher 6 for operator inspection.
-
----
-
----
+Posting is guarded by an atomic claim, so a line is never posted twice. A second `post`, or a
+`mark-processed` for a line this plugin already posted, answers `409`. A failed Midaz post
+returns the line to `AWAITING_RECONCILIATION`.
 
 ## Operational Architecture
 
@@ -326,7 +260,10 @@ The plugin manages its own PostgreSQL schema independently using `golang-migrate
 3. **Tracking Table:** Uses `schema_migrations` matching the standard Midaz migration pattern.
 4. **Database Migrations:**
    - `000001_init_schema`: Base tables for `bank_connections`, `processed_transactions`, and `sync_checkpoints`.
-   - `000002_add_reconciliation_and_subaccounts`: Adds Mother Account hierarchy (`mother_account_id`, `mother_account_alias`), reconciliation controls (`reconciliation_enabled`, `reconciliation_receivables_account`, `matcher_context_id`), and transaction reconciliation status tracking (`status` with `POSTED_DIRECT` vs `SETTLED_VIA_RECEIVABLES`).
+   - `000002_add_reconciliation_and_subaccounts`: Adds Mother Account hierarchy (`mother_account_id`, `mother_account_alias`), reconciliation controls (`reconciliation_enabled`, `reconciliation_receivables_account`), and transaction reconciliation status tracking (`status` with `POSTED_DIRECT` vs `SETTLED_VIA_RECEIVABLES`).
+   - `000003_add_clearing_account_alias`: Per-connection clearing alias (dropped again by 000004).
+   - `000004_external_brl_and_midaz_safe_aliases`: Drops the per-connection clearing alias (the counterpart is always `@external/BRL`) and rewrites legacy `/` aliases with `_`.
+   - `000005_hold_transactions_for_reconciliation`: Persists `status`, payload and source of each bank line so credits can be held as `AWAITING_RECONCILIATION`, and drops the old `matcher_context_id` column.
 
 ---
 
@@ -398,7 +335,7 @@ The plugin supports two flexible database connection modes:
   DB_HOST=localhost
   DB_PORT=5432
   DB_USER=midaz
-  DB_PASSWORD=midaz_secure_password
+  DB_PASSWORD=<required, no default>
   DB_NAME=plugin_openfinance
   DB_SSLMODE=disable
   ```
@@ -467,33 +404,7 @@ curl http://localhost:8085/health
 | `POST` | `/webhooks/pluggy` | Ingestion endpoint receiving Pluggy event webhooks. |
 
 #### 1. Generate Connect Token
-#### 1. Query External Clearing Accounts
-Operators and frontends can query Midaz in real-time to select the external clearing origin/destination account:
-```bash
-curl -X GET http://localhost:8085/v1/external-accounts
-```
-Response:
-```json
-{
-  "items": [
-    {
-      "id": "01948df2-abcd-7000-8000-000000000001",
-      "alias": "@external/BRL:openfinance",
-      "name": "Open Finance External Clearing",
-      "assetCode": "BRL",
-      "type": "external"
-    },
-    {
-      "id": "01948df2-abcd-7000-8000-000000000002",
-      "alias": "@external/BRL:universal",
-      "name": "Universal Clearing",
-      "assetCode": "BRL",
-      "type": "external"
-    }
-  ],
-  "count": 2
-}
-```
+> There is no external-accounts endpoint: every inflow/outflow is balanced against Midaz's single auto-created `@external/BRL` account, and the origin is identified by the transaction metadata (`origin`, `provider`).
 
 #### 2. Generate Pluggy Connect Token
 ```bash
@@ -509,15 +420,14 @@ Response:
 ```
 
 #### 3. Register Connection & Account Mapping
-After the user completes the Pluggy Widget on the frontend, register the connection with optional custom clearing account selection:
+After the user completes the Pluggy Widget on the frontend, register the connection (the external counterpart is always `@external/BRL`):
 ```bash
 curl -X POST http://localhost:8085/v1/connections/pluggy \
   -H "Content-Type: application/json" \
   -d '{
     "itemId": "e6a0d4b8-2bc1-4e89-8d77-d3527b13e9a1",
     "accountId": "a3b9f4e2-9d8a-4c7b-8e1f-2a3b4c5d6e7f",
-    "midazAccountAlias": "@company/itau_checking",
-    "clearingAccountAlias": "@external/BRL:universal"
+    "midazAccountAlias": "@company_of_itau"
   }'
 ```
 Response:
@@ -527,13 +437,17 @@ Response:
   "connectionId": "550e8400-e29b-41d4-a716-446655440000",
   "itemId": "e6a0d4b8-2bc1-4e89-8d77-d3527b13e9a1",
   "accountId": "a3b9f4e2-9d8a-4c7b-8e1f-2a3b4c5d6e7f",
-  "midazAccountAlias": "@company/itau_checking",
-  "clearingAccountAlias": "@external/BRL:universal",
+  "midazAccountAlias": "@company_of_itau",
   "bankCompe": "341"
 }
 ```
 
 #### 4. Real-Time Webhook (`POST /webhooks/pluggy`)
+Every delivery must carry a valid `X-Pluggy-Signature` (`t=<unix>,v1=<hex HMAC-SHA256 of "<t>.<raw body>">`, keyed by
+`PLUGGY_WEBHOOK_SECRET`, 5-minute tolerance); otherwise it is rejected with `401` before the body is parsed.
+Configure the signing secret on the Pluggy Dashboard. Transaction links from the payload are only followed when they
+point at `PLUGGY_BASE_URL`, so the Pluggy API key is never sent elsewhere.
+
 Pluggy dispatches events such as:
 - `transactions/created`: Pulls `createdTransactionsLink` cursor, converts amounts to scale 2, and creates double-entry transactions in Midaz.
 - `item/updated`, `item/error`, `item/waiting_user_input`, `item/deleted`: Updates connection lifecycle status in PostgreSQL.
@@ -564,7 +478,7 @@ curl -X POST http://localhost:8085/v1/sync \
 
 | Method | Endpoint | Description |
 | :--- | :--- | :--- |
-| `POST` | `/v1/internal/transactions/mark-processed` | Internal endpoint invoked by `midaz-plugin-receivables` when a bank transaction is settled via Matcher 6 reconciliation. |
+| `POST` | `/v1/internal/transactions/mark-processed` | Internal (token): records that a held bank line was settled elsewhere (e.g. receivables plugin settlement). |
 
 #### Handshake Payload:
 ```json

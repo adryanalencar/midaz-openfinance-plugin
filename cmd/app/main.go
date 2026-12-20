@@ -30,8 +30,14 @@ func main() {
 	// 3. Structured Logging (Zap)
 	logger := libZap.InitializeLogger()
 
+	// Fail fast on missing secrets (no insecure defaults)
+	if err := cfg.Validate(); err != nil {
+		logger.Fatalf("Invalid configuration: %v", err)
+	}
+
 	// 4. Initialize PostgreSQL Database, Run Migrations & Setup Repository
 	var storageRepo domain.StorageRepository
+	var heldStorage command.HeldStorage
 	db, err := postgres.ConnectPostgres(cfg.PostgreSQLDSN())
 	if err != nil {
 		logger.Warnf("PostgreSQL database connection deferred: %v", err)
@@ -53,7 +59,9 @@ func main() {
 			logger.Infof("Database auto-migration is disabled (DB_AUTO_MIGRATE=false)")
 		}
 
-		storageRepo = postgres.NewPostgresRepository(db)
+		pgRepo := postgres.NewPostgresRepository(db)
+		storageRepo = pgRepo
+		heldStorage = pgRepo
 	}
 
 	// 5. Initialize Provider (openfinance direct or pluggy aggregator)
@@ -66,16 +74,10 @@ func main() {
 	// 6. Initialize Midaz API Client
 	midazClient := midaz.NewMidazClient(cfg)
 
-	// 7. Bootstrap: Ensure dedicated clearing account exists (@external/BRL:openfinance)
-	ensureClearingAccount := command.NewEnsureExternalAccountUseCase(midazClient)
-	if err := ensureClearingAccount.Execute(context.Background()); err != nil {
-		logger.Warnf("Clearing account verification deferred: %v", err)
-	} else {
-		logger.Infof("Verified @external clearing account: %s", cfg.MidazClearingAccountAlias)
-	}
+	// 7. External counterpart: always @external/BRL, auto-created by Midaz (never provisioned here).
 
 	// 8. Initialize CQRS Application Services
-	syncTransactionsCmd := command.NewSyncTransactionsUseCase(provider, midazClient)
+	syncTransactionsCmd := command.NewSyncTransactionsUseCase(provider, midazClient, storageRepo)
 	getSyncStatusQuery := query.NewGetSyncStatusUseCase(provider.GetName())
 
 	// 9. Setup Background Autonomous Sync Worker
@@ -87,12 +89,14 @@ func main() {
 	// 10. Setup Pluggy & Webhook Handlers
 	var webhookHandler *httpIn.WebhookHandler
 	var pluggyHandler *httpIn.PluggyHandler
-	if cfg.PluggyClientID != "" || cfg.Provider == "pluggy" {
+	if cfg.PluggyEnabled() {
 		pluggyClient, err := pluggy.NewPluggyClient(cfg)
-		if err == nil {
+		if err != nil {
+			logger.Errorf("Pluggy client initialization failed; Pluggy endpoints are disabled: %v", err)
+		} else {
 			handlePluggyWebhookCmd := command.NewHandlePluggyWebhookUseCase(cfg, pluggyClient, storageRepo, midazClient, logger)
-			createPluggyConnCmd := command.NewCreatePluggyConnectionUseCase(pluggyClient, storageRepo, cfg)
-			webhookHandler = httpIn.NewWebhookHandler(handlePluggyWebhookCmd)
+			createPluggyConnCmd := command.NewCreatePluggyConnectionUseCase(pluggyClient, midazClient, storageRepo, cfg)
+			webhookHandler = httpIn.NewWebhookHandler(handlePluggyWebhookCmd, cfg.PluggyWebhookSecrets())
 			pluggyHandler = httpIn.NewPluggyHandler(pluggyClient, createPluggyConnCmd)
 			logger.Infof("Initialized Pluggy Connect & Webhook handlers")
 		}
@@ -100,10 +104,15 @@ func main() {
 
 	// 11. Setup HTTP In Adapters (Manifest + Sync + Webhooks + Pluggy + Internal + External + Health)
 	manifestHandler := httpIn.NewManifestHandler(cfg)
-	syncHandler := httpIn.NewSyncHandler(syncTransactionsCmd, getSyncStatusQuery)
-	internalHandler := httpIn.NewInternalHandler(storageRepo)
-	externalHandler := httpIn.NewExternalHandler(midazClient)
-	router := httpIn.NewRouter(manifestHandler, syncHandler, webhookHandler, pluggyHandler, internalHandler, externalHandler)
+	syncHandler := httpIn.NewSyncHandler(syncTransactionsCmd, getSyncStatusQuery).WithLogger(logger)
+	var resolveHeldCmd *command.ResolveHeldTransactionUseCase
+	if heldStorage != nil {
+		resolveHeldCmd = command.NewResolveHeldTransactionUseCase(heldStorage, midazClient)
+	}
+	internalHandler := httpIn.NewInternalHandler(heldStorage, resolveHeldCmd, cfg.InternalAPIToken)
+	motherAccountHandler := httpIn.NewMotherAccountHandler(midazClient)
+	router := httpIn.NewRouter(manifestHandler, syncHandler, webhookHandler, pluggyHandler, internalHandler)
+	motherAccountHandler.Register(router)
 
 	// 11. Start Service with graceful shutdown
 	service := &bootstrap.Service{

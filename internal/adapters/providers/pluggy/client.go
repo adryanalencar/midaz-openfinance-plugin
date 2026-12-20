@@ -57,6 +57,13 @@ type PluggyItem struct {
 	LastUpdatedAt   *time.Time `json:"lastUpdatedAt,omitempty"`
 	Error           *ItemError `json:"error,omitempty"`
 	ClientUserID    string     `json:"clientUserId,omitempty"`
+	Connector       *Connector `json:"connector,omitempty"`
+}
+
+// Connector identifies the financial institution behind an item.
+type Connector struct {
+	ID   int    `json:"id"`
+	Name string `json:"name"`
 }
 
 // ItemError contains error details when an item synchronization fails.
@@ -343,6 +350,12 @@ func (c *PluggyClient) FetchTransactionsFromLink(ctx context.Context, link strin
 		fetchURL = fmt.Sprintf("%s/v2/transactions%s", c.cfg.PluggyBaseURL, link)
 	}
 
+	// The link comes from the webhook payload: never send the API key anywhere
+	// other than the configured Pluggy API host.
+	if err := c.ensurePluggyURL(fetchURL); err != nil {
+		return nil, nil, err
+	}
+
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, fetchURL, nil)
 	if err != nil {
 		return nil, nil, err
@@ -367,7 +380,11 @@ func (c *PluggyClient) FetchTransactionsFromLink(ctx context.Context, link strin
 
 	txs := make([]domain.BankTransaction, 0, len(pageResp.Results))
 	for _, raw := range pageResp.Results {
-		txs = append(txs, mapRawTransaction(raw, ""))
+		tx, err := mapRawTransaction(raw, "")
+		if err != nil {
+			return nil, nil, err
+		}
+		txs = append(txs, tx)
 	}
 
 	return txs, pageResp.Next, nil
@@ -418,7 +435,11 @@ func (c *PluggyClient) fetchTransactionsURL(ctx context.Context, accountID, reqU
 
 	txs := make([]domain.BankTransaction, 0, len(pageResp.Results))
 	for _, raw := range pageResp.Results {
-		txs = append(txs, mapRawTransaction(raw, accountID))
+		tx, err := mapRawTransaction(raw, accountID)
+		if err != nil {
+			return nil, err
+		}
+		txs = append(txs, tx)
 	}
 
 	return &domain.TransactionPage{
@@ -429,7 +450,7 @@ func (c *PluggyClient) fetchTransactionsURL(ctx context.Context, accountID, reqU
 	}, nil
 }
 
-func mapRawTransaction(raw RawPluggyTransaction, defaultAccountID string) domain.BankTransaction {
+func mapRawTransaction(raw RawPluggyTransaction, defaultAccountID string) (domain.BankTransaction, error) {
 	amountDec := decimal.NewFromFloat(raw.Amount).Abs()
 
 	creditDebit := domain.CreditDebitCredit
@@ -439,7 +460,11 @@ func mapRawTransaction(raw RawPluggyTransaction, defaultAccountID string) domain
 
 	dt, parseErr := time.Parse(time.RFC3339, raw.Date)
 	if parseErr != nil {
-		dt, _ = time.Parse("2006-01-02", raw.Date)
+		var fallbackErr error
+		dt, fallbackErr = time.Parse("2006-01-02", raw.Date)
+		if fallbackErr != nil {
+			return domain.BankTransaction{}, fmt.Errorf("pluggy: invalid date %q for transaction %s: %w", raw.Date, raw.ID, parseErr)
+		}
 	}
 
 	return domain.BankTransaction{
@@ -452,10 +477,26 @@ func mapRawTransaction(raw RawPluggyTransaction, defaultAccountID string) domain
 		Currency:        raw.Currency,
 		TransactionDate: dt,
 		BookingDateTime: dt,
-	}
+	}, nil
 }
 
 // HealthCheck validates connectivity and active credentials with the Pluggy API.
 func (c *PluggyClient) HealthCheck(ctx context.Context) error {
 	return c.Authenticate(ctx)
+}
+
+// ensurePluggyURL rejects any URL whose scheme or host differs from PLUGGY_BASE_URL.
+func (c *PluggyClient) ensurePluggyURL(raw string) error {
+	base, err := url.Parse(c.cfg.PluggyBaseURL)
+	if err != nil || base.Host == "" {
+		return fmt.Errorf("pluggy: invalid PLUGGY_BASE_URL")
+	}
+	u, err := url.Parse(raw)
+	if err != nil {
+		return fmt.Errorf("pluggy: invalid transactions link")
+	}
+	if !strings.EqualFold(u.Scheme, base.Scheme) || !strings.EqualFold(u.Host, base.Host) || u.User != nil {
+		return fmt.Errorf("pluggy: refusing transactions link outside %s", base.Host)
+	}
+	return nil
 }

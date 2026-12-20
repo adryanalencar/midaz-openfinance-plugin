@@ -7,7 +7,7 @@ import (
 )
 
 // NewRouter registers all HTTP routes for the Open Finance Plugin.
-func NewRouter(mh *ManifestHandler, sh *SyncHandler, wh *WebhookHandler, ph *PluggyHandler, ih *InternalHandler, eh ...*ExternalHandler) *fiber.App {
+func NewRouter(mh *ManifestHandler, sh *SyncHandler, wh *WebhookHandler, ph *PluggyHandler, ih *InternalHandler) *fiber.App {
 	app := fiber.New(fiber.Config{
 		DisableStartupMessage: true,
 	})
@@ -39,21 +39,22 @@ func NewRouter(mh *ManifestHandler, sh *SyncHandler, wh *WebhookHandler, ph *Plu
 	v1.Post("/sync", sh.TriggerSync)
 	v1.Get("/sync/status", sh.GetStatus)
 
-	// External clearing accounts endpoints
-	if len(eh) > 0 && eh[0] != nil {
-		v1.Get("/external-accounts", eh[0].ListExternalAccounts)
-		v1.Get("/accounts/external", eh[0].ListExternalAccounts)
-	}
-
 	// Pluggy Connect endpoints
 	if ph != nil {
 		v1.Post("/connect-token/pluggy", ph.CreateConnectToken)
 		v1.Post("/connections/pluggy", ph.CreateConnection)
+		v1.Get("/pluggy/items/:itemId/accounts", ph.ListItemAccounts)
 	}
 
-	// Internal inter-plugin coordination endpoints
+	// Bank lines held until the external reconciler decides their Midaz source
 	if ih != nil {
-		v1.Post("/internal/transactions/mark-processed", ih.MarkProcessed)
+		v1.Get("/transactions/awaiting-reconciliation", ih.ListAwaitingReconciliation)
+
+		// Internal endpoints for the external reconciler (shared-token protected)
+		internal := v1.Group("/internal", RequireInternalToken(ih.token))
+		internal.Get("/transactions/awaiting-reconciliation", ih.ListAwaitingReconciliation)
+		internal.Post("/transactions/mark-processed", ih.MarkProcessed)
+		internal.Post("/transactions/:bankTransactionId/post", ih.PostHeld)
 	}
 
 	return app
