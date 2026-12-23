@@ -27,6 +27,11 @@ type BankConnection struct {
 	Status                           string    `json:"status"` // "ACTIVE", "EXPIRED", "REVOKED"
 	CreatedAt                        time.Time `json:"createdAt"`
 	UpdatedAt                        time.Time `json:"updatedAt"`
+
+	// Balance the bank account had at OpeningAt, before the first imported line. Both are nil for
+	// connections created before it existed and when the bank does not inform the balance.
+	OpeningAt      *time.Time       `json:"openingAt,omitempty"`
+	OpeningBalance *decimal.Decimal `json:"openingBalance,omitempty"`
 }
 
 // SyncCheckpoint records the incremental cursor for continuous bank sync.

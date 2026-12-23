@@ -20,7 +20,9 @@ func TestSaveConnection(t *testing.T) {
 
 	repo := NewPostgresRepository(db)
 
+	openingAt, openingBalance := time.Now(), decimal.RequireFromString("18432.55")
 	conn := &domain.BankConnection{
+		OpeningAt: &openingAt, OpeningBalance: &openingBalance,
 		ID:                "conn-uuid-001",
 		Provider:          "openfinance",
 		BankCompe:         "341",
@@ -36,7 +38,7 @@ func TestSaveConnection(t *testing.T) {
 			conn.MotherAccountID, conn.MotherAccountAlias, conn.ReconciliationEnabled,
 			conn.ReconciliationReceivablesAccount,
 			conn.ConsentID, conn.AccessToken, conn.RefreshToken, conn.TokenExpiresAt, conn.Status,
-			sqlmock.AnyArg(), sqlmock.AnyArg(), conn.CompanyID,
+			sqlmock.AnyArg(), sqlmock.AnyArg(), conn.CompanyID, openingAt, "18432.55",
 		).
 		WillReturnResult(sqlmock.NewResult(1, 1))
 
@@ -58,10 +60,12 @@ func TestListActiveConnections(t *testing.T) {
 		"mother_account_id", "mother_account_alias", "reconciliation_enabled",
 		"reconciliation_receivables_account",
 		"consent_id", "access_token", "refresh_token", "token_expires_at", "status", "created_at", "updated_at", "company_id",
+		"opening_at", "opening_balance",
 	}).AddRow(
 		"conn-1", "openfinance", "341", "acc-100", "midaz_acc_1",
 		"", "", false, "",
 		"consent-1", "token-1", "refresh-1", time.Now(), "ACTIVE", time.Now(), time.Now(), nil,
+		time.Now(), "10.50",
 	)
 
 	mock.ExpectQuery("SELECT (.+) FROM bank_connections WHERE status = 'ACTIVE'").
@@ -72,6 +76,7 @@ func TestListActiveConnections(t *testing.T) {
 	assert.Len(t, conns, 1)
 	assert.Equal(t, "conn-1", conns[0].ID)
 	assert.Equal(t, "341", conns[0].BankCompe)
+	assert.Equal(t, "10.5", conns[0].OpeningBalance.String())
 	assert.NoError(t, mock.ExpectationsWereMet())
 }
 

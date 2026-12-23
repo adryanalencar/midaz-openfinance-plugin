@@ -15,6 +15,7 @@ import (
 type PluggyHandler struct {
 	pluggyClient        *pluggy.PluggyClient
 	createConnectionCmd *command.CreatePluggyConnectionUseCase
+	syncNow             func() // optional
 }
 
 // NewPluggyHandler creates a new Pluggy HTTP handler.
@@ -26,6 +27,13 @@ func NewPluggyHandler(
 		pluggyClient:        pluggyClient,
 		createConnectionCmd: createConnectionCmd,
 	}
+}
+
+// WithSyncNow sets what starts a sync as soon as a bank is connected or renewed, instead of leaving it to
+// the next cycle.
+func (h *PluggyHandler) WithSyncNow(syncNow func()) *PluggyHandler {
+	h.syncNow = syncNow
+	return h
 }
 
 // CreateConnectToken generates a widget initialization token for Pluggy Connect.
@@ -216,6 +224,10 @@ func (h *PluggyHandler) CreateConnection(c *fiber.Ctx) error {
 		return c.Status(connectionErrorStatus(err)).JSON(fiber.Map{
 			"error": err.Error(),
 		})
+	}
+
+	if h.syncNow != nil {
+		h.syncNow()
 	}
 
 	return c.Status(fiber.StatusCreated).JSON(result)

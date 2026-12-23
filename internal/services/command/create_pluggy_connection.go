@@ -12,6 +12,7 @@ import (
 	"github.com/LerianStudio/midaz-plugin-openfinance/internal/bootstrap"
 	"github.com/LerianStudio/midaz-plugin-openfinance/internal/domain"
 	"github.com/google/uuid"
+	"github.com/shopspring/decimal"
 )
 
 // Error kinds returned by the connection use case. Handlers map them to HTTP status codes.
@@ -32,6 +33,9 @@ const (
 	metadataBankAccountNumber = "bank_account_number"
 	metadataBankBranch        = "bank_branch"
 )
+
+// accountTypeCredit is the Pluggy type of credit cards, whose balance is a debt.
+const accountTypeCredit = "CREDIT"
 
 // NewMotherAccountInput describes a mother account (the client's CNPJ account) to be created on connect.
 type NewMotherAccountInput struct {
@@ -174,6 +178,11 @@ func (uc *CreatePluggyConnectionUseCase) Execute(ctx context.Context, cmd *Creat
 		return nil, err
 	}
 
+	openingAt, openingBalance, err := uc.openingBalance(ctx, item, bankAccount)
+	if err != nil {
+		return nil, err
+	}
+
 	// 3. Resolve or create the mother account.
 	mother, motherCreated, err := uc.resolveMotherAccount(ctx, cmd)
 	if err != nil {
@@ -267,6 +276,8 @@ func (uc *CreatePluggyConnectionUseCase) Execute(ctx context.Context, cmd *Creat
 		Status:                           connectionStatus(item.Status),
 		CreatedAt:                        now,
 		UpdatedAt:                        now,
+		OpeningAt:                        openingAt,
+		OpeningBalance:                   openingBalance,
 	}
 
 	if err := uc.storageRepo.SaveConnection(ctx, conn); err != nil {
@@ -288,6 +299,41 @@ func (uc *CreatePluggyConnectionUseCase) Execute(ctx context.Context, cmd *Creat
 		MotherAccountCreated: motherCreated,
 		SubAccount:           subAccount,
 	}, nil
+}
+
+// ImportMonths is how far back the lines of a new connection are imported.
+const ImportMonths = 3
+
+// openingBalance returns the start of the imported period and the balance the account had then: the
+// current balance without the lines booked since. Returns nil when the bank does not inform a balance.
+func (uc *CreatePluggyConnectionUseCase) openingBalance(ctx context.Context, item *pluggy.PluggyItem, account *domain.BankAccount) (*time.Time, *decimal.Decimal, error) {
+	if account.Balance == nil || account.Type == accountTypeCredit {
+		return nil, nil, nil
+	}
+	// While the bank is syncing the lines may be behind the balance, and a posted opening cannot be fixed.
+	if item.Status == pluggy.ItemStatusUpdating {
+		return nil, nil, fmt.Errorf("%w: the bank is still sending the data of Pluggy item %s; try again shortly", ErrConflict, item.ID)
+	}
+
+	now := time.Now().UTC()
+	from := now.AddDate(0, -ImportMonths, 0).Truncate(24 * time.Hour)
+	page, err := uc.pluggyClient.FetchTransactions(ctx, account.ID, from, now, 1, 0)
+	if err != nil {
+		return nil, nil, fmt.Errorf("failed to fetch the lines of Pluggy account %s: %w", account.ID, err)
+	}
+
+	opening := *account.Balance
+	for _, tx := range page.Transactions {
+		switch {
+		case tx.BookingDateTime.Before(from):
+		case tx.CreditDebitType == domain.CreditDebitDebit:
+			opening = opening.Add(tx.Amount)
+		default:
+			opening = opening.Sub(tx.Amount)
+		}
+	}
+	opening = opening.Round(2)
+	return &from, &opening, nil
 }
 
 // FindConnection returns a stored connection, or ErrNotFound when it is not the company's.

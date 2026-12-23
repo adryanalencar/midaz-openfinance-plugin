@@ -40,8 +40,9 @@ func (r *Repository) SaveConnection(ctx context.Context, conn *domain.BankConnec
 			id, provider, bank_compe, bank_account_id, midaz_account_alias,
 			mother_account_id, mother_account_alias, reconciliation_enabled,
 			reconciliation_receivables_account,
-			consent_id, access_token, refresh_token, token_expires_at, status, created_at, updated_at, company_id
-		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
+			consent_id, access_token, refresh_token, token_expires_at, status, created_at, updated_at, company_id,
+			opening_at, opening_balance
+		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19)
 		ON CONFLICT (id) DO UPDATE SET
 			access_token = EXCLUDED.access_token,
 			refresh_token = EXCLUDED.refresh_token,
@@ -58,6 +59,7 @@ func (r *Repository) SaveConnection(ctx context.Context, conn *domain.BankConnec
 		conn.ReconciliationReceivablesAccount,
 		conn.ConsentID, conn.AccessToken, conn.RefreshToken, conn.TokenExpiresAt, conn.Status,
 		conn.CreatedAt, conn.UpdatedAt, nullIfEmpty(conn.CompanyID),
+		conn.OpeningAt, conn.OpeningBalance,
 	)
 	return err
 }
@@ -65,7 +67,8 @@ func (r *Repository) SaveConnection(ctx context.Context, conn *domain.BankConnec
 const connectionColumns = `id, provider, bank_compe, bank_account_id, midaz_account_alias,
 		       mother_account_id, mother_account_alias, reconciliation_enabled,
 		       reconciliation_receivables_account,
-		       consent_id, access_token, refresh_token, token_expires_at, status, created_at, updated_at, company_id`
+		       consent_id, access_token, refresh_token, token_expires_at, status, created_at, updated_at, company_id,
+		       opening_at, opening_balance`
 
 // scanConnection reads connectionColumns.
 func scanConnection(row rowScanner) (*domain.BankConnection, error) {
@@ -77,6 +80,7 @@ func scanConnection(row rowScanner) (*domain.BankConnection, error) {
 		&motherID, &motherAlias, &conn.ReconciliationEnabled, &recAccount,
 		&conn.ConsentID, &conn.AccessToken, &conn.RefreshToken, &conn.TokenExpiresAt, &conn.Status,
 		&conn.CreatedAt, &conn.UpdatedAt, &companyID,
+		&conn.OpeningAt, &conn.OpeningBalance,
 	); err != nil {
 		return nil, err
 	}
