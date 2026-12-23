@@ -25,7 +25,8 @@ type BankTransaction struct {
 	CreditDebitType  CreditDebitType `json:"creditDebitType"`
 	Description      string          `json:"description"`
 	PayerDocument    string          `json:"payerDocument,omitempty"` // CNPJ of who sent a credit, see CompanyDocument
-	PaymentType      string          `json:"paymentType"`
+	CounterpartyName string          `json:"counterpartyName,omitempty"` // who sent a credit or received a debit, when the bank informs it
+	PaymentType      string          `json:"paymentType"`                // PIX, TED, BOLETO... as the provider names it
 	Currency         string          `json:"currency"`
 	TransactionDate  time.Time       `json:"transactionDate"`
 	BookingDateTime  time.Time       `json:"bookingDateTime"`

@@ -86,7 +86,7 @@ func (r *Repository) ListStatement(ctx context.Context, filter domain.StatementF
 		add("credit_debit <> $%d", string(domain.CreditDebitDebit))
 	}
 	if filter.Search != "" {
-		add("strpos(lower(transaction_payload->>'description'), lower($%d)) > 0", filter.Search)
+		add("strpos(lower(concat_ws(chr(10), transaction_payload->>'description', transaction_payload->>'counterpartyName')), lower($%d)) > 0", filter.Search)
 	}
 	if filter.From != nil {
 		add("COALESCE(booking_date, synced_at) >= $%d", *filter.From)
