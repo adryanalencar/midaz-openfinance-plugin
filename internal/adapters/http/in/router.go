@@ -53,6 +53,7 @@ func NewRouter(mh *ManifestHandler, sh *SyncHandler, wh *WebhookHandler, ph *Plu
 		// Internal endpoints for the external reconciler (shared-token protected)
 		internal := v1.Group("/internal", RequireInternalToken(ih.token))
 		internal.Get("/transactions/awaiting-reconciliation", ih.ListAwaitingReconciliation)
+		internal.Get("/connections/:connectionId", ih.GetConnection)
 		internal.Post("/transactions/mark-processed", ih.MarkProcessed)
 		internal.Post("/transactions/:bankTransactionId/post", ih.PostHeld)
 	}

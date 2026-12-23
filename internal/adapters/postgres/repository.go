@@ -403,7 +403,7 @@ func (r *Repository) ListAwaitingReconciliation(ctx context.Context, filter doma
 	args = append(args, limit, offset)
 
 	query := fmt.Sprintf(`SELECT %s FROM processed_transactions WHERE %s
-		ORDER BY booking_date ASC NULLS LAST, synced_at ASC
+		ORDER BY booking_date ASC NULLS LAST, synced_at ASC, bank_transaction_id ASC
 		LIMIT $%d OFFSET $%d;`, processedTxColumns, where, len(args)-1, len(args))
 
 	rows, err := r.db.QueryContext(ctx, query, args...)
