@@ -54,6 +54,44 @@ func (h *InternalHandler) ListAwaitingReconciliation(c *fiber.Ctx) error {
 	})
 }
 
+// connectionView is what the reconciler needs to know about a bank connection. Consent and tokens
+// are deliberately left out.
+type connectionView struct {
+	ID                               string `json:"id"`
+	BankCompe                        string `json:"bankCompe"`
+	Status                           string `json:"status"`
+	MidazAccountAlias                string `json:"midazAccountAlias"`
+	MotherAccountAlias               string `json:"motherAccountAlias,omitempty"`
+	ReconciliationEnabled            bool   `json:"reconciliationEnabled"`
+	ReconciliationReceivablesAccount string `json:"reconciliationReceivablesAccount,omitempty"`
+}
+
+// GetConnection returns the ledger side of a bank connection, whatever its status: a deposit held
+// before the consent expired still has to be resolved.
+func (h *InternalHandler) GetConnection(c *fiber.Ctx) error {
+	if h.storage == nil {
+		return h.unavailable(c)
+	}
+
+	conn, err := h.storage.FindConnectionByID(c.Context(), c.Params("connectionId"))
+	if err != nil {
+		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+	}
+	if conn == nil {
+		return c.Status(fiber.StatusNotFound).JSON(fiber.Map{"error": "bank connection not found"})
+	}
+
+	return c.Status(fiber.StatusOK).JSON(connectionView{
+		ID:                               conn.ID,
+		BankCompe:                        conn.BankCompe,
+		Status:                           conn.Status,
+		MidazAccountAlias:                conn.MidazAccountAlias,
+		MotherAccountAlias:               conn.MotherAccountAlias,
+		ReconciliationEnabled:            conn.ReconciliationEnabled,
+		ReconciliationReceivablesAccount: conn.ReconciliationReceivablesAccount,
+	})
+}
+
 // PostHeldRequest: sourceAccountAlias is the Midaz account the deposit comes from. Omit it to use
 // @external/BRL (deposit not related to receivables).
 type PostHeldRequest struct {
