@@ -101,6 +101,9 @@ func main() {
 			createPluggyConnCmd := command.NewCreatePluggyConnectionUseCase(pluggyClient, midazClient, storageRepo, cfg)
 			webhookHandler = httpIn.NewWebhookHandler(handlePluggyWebhookCmd, cfg.PluggyWebhookSecrets())
 			pluggyHandler = httpIn.NewPluggyHandler(pluggyClient, createPluggyConnCmd)
+			if syncWorker != nil {
+				pluggyHandler.WithSyncNow(syncWorker.TriggerNow)
+			}
 			logger.Infof("Initialized Pluggy Connect & Webhook handlers")
 		}
 	}

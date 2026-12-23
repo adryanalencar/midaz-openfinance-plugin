@@ -357,6 +357,29 @@ func TestCreatePluggyConnection_DuplicateConnection(t *testing.T) {
 	assert.Empty(t, mz.created)
 }
 
+// Connecting the bank again gives new IDs to the same account: its lines would be posted twice.
+func TestCreatePluggyConnection_SameBankAccountUnderNewIDs(t *testing.T) {
+	for _, first := range []string{"acc-checking", "acc-savings"} { // the second one gets the suffixed alias
+		mz := newFakeMidaz()
+		mz.add(motherAccount("BRL"))
+		connect := func(storage domain.StorageRepository, accountID string) error {
+			_, err := newUseCase(t, mz, storage).Execute(context.Background(), &CreatePluggyConnectionCommand{
+				ItemID: "item-01", AccountID: accountID, MotherAccountID: testMotherID,
+			})
+			return err
+		}
+		require.NoError(t, connect(newMockWebhookStorage(), first))
+		if first != "acc-checking" {
+			require.NoError(t, connect(newMockWebhookStorage(), "acc-checking"))
+		}
+		created := len(mz.created)
+
+		// An empty storage knows nothing about the provider IDs, as if they were new.
+		assert.ErrorIs(t, connect(newMockWebhookStorage(), "acc-checking"), ErrConflict)
+		assert.Len(t, mz.created, created)
+	}
+}
+
 func TestCreatePluggyConnection_Validation(t *testing.T) {
 	uc := newUseCase(t, newFakeMidaz(), newMockWebhookStorage())
 	cases := map[string]*CreatePluggyConnectionCommand{

@@ -33,7 +33,7 @@ func twoCompaniesApp(t *testing.T, connectTokens *[]pluggy.ConnectTokenRequest) 
 	t.Helper()
 	store := testutil.NewMemStore()
 	for id, company := range map[string]string{"a": companyA, "b": companyB, "old": ""} {
-		store.Connections["conn-"+id] = domain.BankConnection{ID: "conn-" + id, CompanyID: company, BankAccountID: "acc-" + id, BankCompe: "bank-" + id}
+		store.Connections["conn-"+id] = domain.BankConnection{ID: "conn-" + id, CompanyID: company, BankAccountID: "acc-" + id, BankCompe: "bank-" + id, ConsentID: "item-" + id, Status: "LOGIN_ERROR"}
 		store.Txs["tx-"+id] = &domain.ProcessedTransaction{
 			BankTransactionID: "tx-" + id, ConnectionID: "conn-" + id, Status: domain.TxStatusAwaitingReconciliation, Amount: decimal.NewFromInt(1),
 		}
@@ -49,7 +49,7 @@ func twoCompaniesApp(t *testing.T, connectTokens *[]pluggy.ConnectTokenRequest) 
 			*connectTokens = append(*connectTokens, req)
 			_, _ = w.Write([]byte(`{"accessToken": "t"}`))
 		case r.URL.Path == "/items/item-a":
-			_, _ = w.Write([]byte(`{"id": "item-a", "clientUserId": "` + companyA + `"}`))
+			_, _ = w.Write([]byte(`{"id": "item-a", "status": "UPDATED", "clientUserId": "` + companyA + `"}`))
 		case r.URL.Path == "/items/item-b":
 			_, _ = w.Write([]byte(`{"id": "item-b", "clientUserId": "` + companyB + `"}`))
 		case strings.HasSuffix(r.URL.Path, "/ledgers/led/accounts"):
@@ -66,7 +66,7 @@ func twoCompaniesApp(t *testing.T, connectTokens *[]pluggy.ConnectTokenRequest) 
 
 	app := NewRouter(NewManifestHandler(cfg),
 		NewSyncHandler(command.NewSyncTransactionsUseCase(client, nil, store), query.NewGetSyncStatusUseCase("pluggy", store)),
-		nil, NewPluggyHandler(client, nil), NewInternalHandler(store, nil), "s3cret", testGatewayToken)
+		nil, NewPluggyHandler(client, command.NewCreatePluggyConnectionUseCase(client, nil, store, cfg)), NewInternalHandler(store, nil), "s3cret", testGatewayToken)
 	NewMotherAccountHandler(midaz.NewMidazClient(cfg)).Register(app)
 	NewOverviewHandler(query.NewOverviewUseCase(store, nil, nil)).Register(app)
 	return app
@@ -150,6 +150,32 @@ func TestCompanyIsolation_Pluggy(t *testing.T) {
 	require.Len(t, tokens, 1)
 	assert.Equal(t, companyA, tokens[0].Options.ClientUserID)
 	assert.Empty(t, tokens[0].Options.WebhookURL)
+	assert.True(t, tokens[0].Options.AvoidDuplicates)
+}
+
+func TestCompanyIsolation_RenewConnection(t *testing.T) {
+	var tokens []pluggy.ConnectTokenRequest
+	app := twoCompaniesApp(t, &tokens)
+
+	for _, action := range []string{"renew", "refresh"} {
+		for _, id := range []string{"conn-b", "conn-old", "missing"} {
+			status, _ := call(t, app, "POST", "/v1/connections/"+id+"/"+action, "", testGatewayToken, companyA)
+			assert.Equal(t, http.StatusNotFound, status, action+" "+id)
+		}
+	}
+	assert.Empty(t, tokens)
+
+	status, body := call(t, app, "POST", "/v1/connections/conn-a/renew", "", testGatewayToken, companyA)
+	assert.Equal(t, http.StatusOK, status)
+	assert.JSONEq(t, `{"accessToken": "t", "itemId": "item-a"}`, body)
+	require.Len(t, tokens, 1)
+	assert.Equal(t, "item-a", tokens[0].ItemID)
+
+	status, body = call(t, app, "POST", "/v1/connections/conn-a/refresh", "", testGatewayToken, companyA)
+	assert.Equal(t, http.StatusOK, status)
+	assert.JSONEq(t, `{"status": "ACTIVE"}`, body)
+	_, body = call(t, app, "GET", "/v1/accounts", "", testGatewayToken, companyA)
+	assert.Contains(t, body, `"status":"ACTIVE"`)
 }
 
 func TestRequireCaller(t *testing.T) {

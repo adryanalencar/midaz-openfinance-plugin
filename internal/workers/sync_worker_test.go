@@ -273,3 +273,42 @@ func TestSyncWorkerHoldsCreditsWhenReconciliationEnabled(t *testing.T) {
 	assert.Equal(t, domain.TxStatusAwaitingReconciliation, statuses["TX-DEPOSIT"])
 	assert.Equal(t, domain.TxStatusPostedDirect, statuses["TX-PAYMENT"])
 }
+
+// TestSyncWorkerAsksAgainForRefusedLines: a debit above the balance is refused by Midaz until a credit
+// is posted. The checkpoint must not move past it, or it would never be asked for again.
+func TestSyncWorkerAsksAgainForRefusedLines(t *testing.T) {
+	refuse := true
+	midazServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if refuse {
+			w.WriteHeader(http.StatusUnprocessableEntity)
+			return
+		}
+		w.WriteHeader(http.StatusCreated)
+	}))
+	defer midazServer.Close()
+
+	cfg := &bootstrap.Config{MidazTransactionURL: midazServer.URL}
+	storage := newMockStorageRepo()
+	_ = storage.SaveConnection(context.Background(), &domain.BankConnection{
+		ID: "conn", BankAccountID: "acc", MidazAccountAlias: "@loja", ReconciliationEnabled: true, Status: "ACTIVE",
+	})
+	refused := time.Now().UTC().AddDate(0, 0, -30)
+	newest := time.Now().UTC()
+	provider := &mockWorkerProvider{txs: []domain.BankTransaction{
+		{ID: "TX-DEPOSIT", Amount: decimal.NewFromInt(10), CreditDebitType: domain.CreditDebitCredit, BookingDateTime: newest},
+		{ID: "TX-PAYMENT", Amount: decimal.NewFromInt(97), CreditDebitType: domain.CreditDebitDebit, BookingDateTime: refused},
+	}}
+	worker := NewSyncWorker(cfg, storage, provider, midaz.NewMidazClient(cfg), &libLog.NoneLogger{})
+
+	worker.runSyncCycle(context.Background())
+	cp, err := storage.GetCheckpoint(context.Background(), "conn")
+	assert.NoError(t, err)
+	assert.Equal(t, "FAILED", cp.Status)
+	assert.Equal(t, refused, cp.LastBookingDate)
+
+	refuse = false
+	worker.runSyncCycle(context.Background())
+	cp, err = storage.GetCheckpoint(context.Background(), "conn")
+	assert.NoError(t, err)
+	assert.Equal(t, "SUCCESS", cp.Status)
+}

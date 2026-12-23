@@ -421,7 +421,9 @@ curl http://localhost:8085/health
 | Method | Endpoint | Description |
 | :--- | :--- | :--- |
 | `POST` | `/v1/connect-token/pluggy` | Generates a temporary Connect Token to open the Pluggy Connect Widget. |
-| `POST` | `/v1/connections/pluggy` | Registers a newly authorized Item and maps account IDs to Midaz aliases. |
+| `POST` | `/v1/connections/pluggy` | Registers a newly authorized Item and maps account IDs to Midaz aliases. The last 3 months are imported, after an opening balance (current balance without those lines) that lets Midaz accept the debits. |
+| `POST` | `/v1/connections/:connectionId/renew` | Token and item ID to open the Connect Widget in update mode, when the bank login expired. |
+| `POST` | `/v1/connections/:connectionId/refresh` | Reads the item status at Pluggy and stores it. |
 | `POST` | `/webhooks/pluggy` | Ingestion endpoint receiving Pluggy event webhooks. |
 
 #### 1. Generate Connect Token

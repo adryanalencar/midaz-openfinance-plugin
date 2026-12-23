@@ -20,7 +20,12 @@ const (
 	IngestSkippedDuplicate IngestOutcome = "SKIPPED_DUPLICATE"
 	IngestPosted           IngestOutcome = "POSTED"
 	IngestHeld             IngestOutcome = "HELD_AWAITING_RECONCILIATION"
+	// IngestSkippedBeforeOpening: the line is older than the opening balance, which already includes it.
+	IngestSkippedBeforeOpening IngestOutcome = "SKIPPED_BEFORE_OPENING"
 )
+
+// OpeningBalanceDescription names the opening balance in the statement.
+const OpeningBalanceDescription = "Saldo inicial"
 
 // MidazCodeForBankTx is the Midaz transaction code of lines posted by this plugin
 // (same as midaz.TransactionCode; Midaz dedup itself relies on the X-Idempotency header).
@@ -41,18 +46,55 @@ func ShouldHoldForReconciliation(conn *domain.BankConnection, tx domain.BankTran
 type TransactionIngestor struct {
 	storage domain.StorageRepository
 	ledger  LedgerPoster
+	opened  map[string]bool // connections whose opening balance is known to be posted
 }
 
 func NewTransactionIngestor(storage domain.StorageRepository, ledger LedgerPoster) *TransactionIngestor {
-	return &TransactionIngestor{storage: storage, ledger: ledger}
+	return &TransactionIngestor{storage: storage, ledger: ledger, opened: map[string]bool{}}
 }
 
-// Ingest deduplicates, then either holds the line (reconciliation enabled + credit) or posts it
+// PostOpeningBalance posts the balance the bank account had before its first imported line, once per
+// connection. Without it Midaz would refuse the debits the older balance paid for. A negative balance
+// is not posted: a Midaz account cannot go below zero.
+func (i *TransactionIngestor) PostOpeningBalance(ctx context.Context, conn *domain.BankConnection) error {
+	if conn == nil || conn.OpeningAt == nil || conn.OpeningBalance == nil || !conn.OpeningBalance.IsPositive() || i.opened[conn.ID] {
+		return nil
+	}
+	_, err := i.post(ctx, conn, domain.BankTransaction{
+		ID:              "opening-" + conn.ID,
+		AccountID:       conn.BankAccountID,
+		Amount:          *conn.OpeningBalance,
+		CreditDebitType: domain.CreditDebitCredit,
+		Description:     OpeningBalanceDescription,
+		Currency:        ConnectionAssetCode,
+		TransactionDate: *conn.OpeningAt,
+		BookingDateTime: *conn.OpeningAt,
+	}, false)
+	if err != nil {
+		return fmt.Errorf("opening balance: %w", err)
+	}
+	i.opened[conn.ID] = true
+	return nil
+}
+
+// Ingest makes sure the opening balance is posted, deduplicates, then either holds the line (reconciliation enabled + credit) or posts it
 // against @external/BRL and records it.
 func (i *TransactionIngestor) Ingest(ctx context.Context, conn *domain.BankConnection, tx domain.BankTransaction) (IngestOutcome, error) {
 	if conn == nil {
 		return "", fmt.Errorf("ingest: bank connection is required")
 	}
+	if conn.OpeningAt != nil && tx.BookingDateTime.Before(*conn.OpeningAt) {
+		return IngestSkippedBeforeOpening, nil
+	}
+	if err := i.PostOpeningBalance(ctx, conn); err != nil {
+		return "", err
+	}
+
+	return i.post(ctx, conn, tx, ShouldHoldForReconciliation(conn, tx))
+}
+
+// post records a bank line that was not processed yet, after posting it to Midaz unless it is to be held.
+func (i *TransactionIngestor) post(ctx context.Context, conn *domain.BankConnection, tx domain.BankTransaction, hold bool) (IngestOutcome, error) {
 
 	if i.storage != nil {
 		processed, err := i.storage.IsTransactionProcessed(ctx, tx.ID)
@@ -76,7 +118,7 @@ func (i *TransactionIngestor) Ingest(ctx context.Context, conn *domain.BankConne
 		SyncedAt:          now,
 	}
 
-	if ShouldHoldForReconciliation(conn, tx) {
+	if hold {
 		if i.storage == nil {
 			return "", fmt.Errorf("ingest: cannot hold %s for reconciliation without storage", tx.ID)
 		}

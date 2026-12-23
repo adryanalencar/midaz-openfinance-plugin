@@ -101,7 +101,7 @@ func (uc *SyncTransactionsUseCase) Execute(ctx context.Context, input SyncTransa
 				result.RecordsPosted++
 			case IngestHeld:
 				result.RecordsHeld++
-			case IngestSkippedDuplicate:
+			case IngestSkippedDuplicate, IngestSkippedBeforeOpening:
 				result.RecordsSkipped++
 			}
 		}

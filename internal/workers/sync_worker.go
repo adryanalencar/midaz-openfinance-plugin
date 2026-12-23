@@ -114,17 +114,26 @@ func (w *SyncWorker) syncConnection(ctx context.Context, conn domain.BankConnect
 		lookback := time.Duration(w.cfg.LookbackWindowHours) * time.Hour
 		fromDate = checkpoint.LastBookingDate.Add(-lookback)
 	} else {
-		// Initial sync default: 90 days in the past
-		fromDate = now.AddDate(0, -3, 0)
+		// Initial sync
+		fromDate = now.AddDate(0, -command.ImportMonths, 0)
 	}
 
 	ingestor := command.NewTransactionIngestor(w.storageRepo, w.midazClient)
+
+	// Also here because an account without lines has a balance too.
+	if err := ingestor.PostOpeningBalance(ctx, &conn); err != nil {
+		w.logger.Errorf("Failed to post the opening balance of connection %s: %v", conn.ID, err)
+	}
 
 	currentPage := 1
 	pageSize := 100
 	totalProcessed := 0
 	totalHeld := 0
 	latestBookingDate := fromDate
+	if checkpoint != nil && checkpoint.LastBookingDate.After(fromDate) {
+		latestBookingDate = checkpoint.LastBookingDate // the lookback is for this cycle only
+	}
+	var firstFailure time.Time // booking date of the oldest line that could not be ingested
 	checkpointStatus := "SUCCESS"
 
 	for {
@@ -144,6 +153,10 @@ func (w *SyncWorker) syncConnection(ctx context.Context, conn domain.BankConnect
 			outcome, ingestErr := ingestor.Ingest(ctx, &conn, tx)
 			if ingestErr != nil {
 				w.logger.Errorf("Failed to ingest transaction %s: %v", tx.ID, ingestErr)
+				checkpointStatus = "FAILED"
+				if firstFailure.IsZero() || tx.BookingDateTime.Before(firstFailure) {
+					firstFailure = tx.BookingDateTime
+				}
 			}
 			switch outcome {
 			case command.IngestPosted:
@@ -162,6 +175,12 @@ func (w *SyncWorker) syncConnection(ctx context.Context, conn domain.BankConnect
 			break
 		}
 		currentPage++
+	}
+
+	// A line the ledger refused, such as a debit above the balance, has to be asked for again: moving
+	// past it would lose it. The lines already ingested are skipped as duplicates.
+	if !firstFailure.IsZero() && firstFailure.Before(latestBookingDate) {
+		latestBookingDate = firstFailure
 	}
 
 	// Update checkpoint
