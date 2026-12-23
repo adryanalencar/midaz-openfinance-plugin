@@ -50,8 +50,8 @@ func TestOverviewRoutesReturnEmptyLists(t *testing.T) {
 	}
 }
 
-func TestListTransactionsRejectsInvalidPaging(t *testing.T) {
-	for _, q := range []string{"limit=abc", "limit=-1", "offset=-5"} {
+func TestListTransactionsRejectsInvalidFilters(t *testing.T) {
+	for _, q := range []string{"limit=abc", "limit=-1", "offset=-5", "type=PIX", "from=01/12/2026", "to=2026-13-01"} {
 		status, _ := overviewGet(t, testutil.NewMemStore(), "/v1/transactions?"+q)
 		assert.Equal(t, fiber.StatusBadRequest, status, q)
 	}

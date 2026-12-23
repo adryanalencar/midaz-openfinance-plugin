@@ -117,9 +117,9 @@ func TestListTransactionsMapsDirectionAndReconciliation(t *testing.T) {
 	add(3, "pix", "CREDITO", domain.TxStatusPostedAfterReconciliation, domain.ExternalBRLAccountAlias)
 	add(2, "debit", "DEBITO", domain.TxStatusPostedDirect, domain.ExternalBRLAccountAlias)
 
-	got, total, err := NewOverviewUseCase(store, nil, nil).ListTransactions(ctx, domain.StatementFilter{})
+	got, totals, err := NewOverviewUseCase(store, nil, nil).ListTransactions(ctx, domain.StatementFilter{})
 	require.NoError(t, err)
-	assert.Equal(t, 4, total)
+	assert.Equal(t, 4, totals.Count)
 	type row struct {
 		id, kind string
 		card     bool
@@ -131,4 +131,40 @@ func TestListTransactionsMapsDirectionAndReconciliation(t *testing.T) {
 	assert.Equal(t, []row{{"held", "CREDIT", true}, {"card", "CREDIT", true}, {"pix", "CREDIT", false}, {"debit", "DEBIT", false}}, rows)
 	assert.Equal(t, "Itaú", got[0].Bank)
 	assert.Equal(t, "line held", got[0].Description)
+}
+
+func TestListTransactionsFiltersAndTotals(t *testing.T) {
+	ctx := context.Background()
+	store := testutil.NewMemStore(domain.BankConnection{ID: "c1", BankCompe: "Itaú"})
+	add := func(day int, id, creditDebit, description string, amount int64) {
+		require.NoError(t, store.RecordProcessedTransaction(ctx, &domain.ProcessedTransaction{
+			ConnectionID: "c1", BankTransactionID: id, CreditDebit: creditDebit, Status: domain.TxStatusPostedDirect,
+			Amount: decimal.NewFromInt(amount), BookingDate: time.Date(2026, 12, day, 3, 0, 0, 0, time.UTC),
+			Transaction: &domain.BankTransaction{Description: description},
+		}))
+	}
+	add(1, domain.OpeningBalancePrefix+"c1", "CREDITO", "Saldo inicial", 1000)
+	add(2, "pix", "CREDITO", "PIX Maria", 70)
+	add(3, "rent", "DEBITO", "Aluguel", 50)
+	add(4, "pix2", "CREDITO", "PIX João", 30)
+	uc := NewOverviewUseCase(store, nil, nil)
+	day := func(d int) *time.Time { v := time.Date(2026, 12, d, 0, 0, 0, 0, time.UTC); return &v }
+
+	for name, tc := range map[string]struct {
+		filter        domain.StatementFilter
+		count         int
+		credit, debit int64
+	}{
+		"opening balance is not income": {domain.StatementFilter{}, 4, 100, 50},
+		"totals ignore the page":        {domain.StatementFilter{Limit: 1}, 4, 100, 50},
+		"only debits":                   {domain.StatementFilter{Direction: domain.DirectionDebit}, 1, 0, 50},
+		"search ignores case":           {domain.StatementFilter{Search: "pix"}, 2, 100, 0},
+		"both days are included":        {domain.StatementFilter{From: day(2), To: day(3)}, 2, 70, 50},
+	} {
+		_, totals, err := uc.ListTransactions(ctx, tc.filter)
+		require.NoError(t, err, name)
+		assert.Equal(t, tc.count, totals.Count, name)
+		assert.True(t, totals.Credit.Equal(decimal.NewFromInt(tc.credit)), "%s: credit %s", name, totals.Credit)
+		assert.True(t, totals.Debit.Equal(decimal.NewFromInt(tc.debit)), "%s: debit %s", name, totals.Debit)
+	}
 }

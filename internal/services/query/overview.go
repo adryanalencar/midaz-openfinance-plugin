@@ -194,14 +194,14 @@ func (uc *OverviewUseCase) ListConsents(ctx context.Context, companyID string) (
 	return views, nil
 }
 
-// ListTransactions returns one page of the statement, newest first, and the total number of lines.
-func (uc *OverviewUseCase) ListTransactions(ctx context.Context, filter domain.StatementFilter) ([]TransactionView, int, error) {
+// ListTransactions returns one page of the statement, newest first, and the totals of the filter.
+func (uc *OverviewUseCase) ListTransactions(ctx context.Context, filter domain.StatementFilter) ([]TransactionView, *domain.StatementTotals, error) {
 	if uc.repo == nil {
-		return nil, 0, ErrStorageUnavailable
+		return nil, nil, ErrStorageUnavailable
 	}
-	lines, total, err := uc.repo.ListStatement(ctx, filter)
+	lines, totals, err := uc.repo.ListStatement(ctx, filter)
 	if err != nil {
-		return nil, 0, err
+		return nil, nil, err
 	}
 
 	views := make([]TransactionView, 0, len(lines))
@@ -226,7 +226,7 @@ func (uc *OverviewUseCase) ListTransactions(ctx context.Context, filter domain.S
 		}
 		views = append(views, view)
 	}
-	return views, total, nil
+	return views, totals, nil
 }
 
 func (uc *OverviewUseCase) connections(ctx context.Context, companyID string) ([]domain.ConnectionOverview, error) {

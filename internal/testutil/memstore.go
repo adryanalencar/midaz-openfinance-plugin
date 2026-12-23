@@ -4,6 +4,7 @@ package testutil
 import (
 	"context"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -203,22 +204,34 @@ func (s *MemStore) ListConnections(_ context.Context, companyID string) ([]domai
 	return out, nil
 }
 
-func (s *MemStore) ListStatement(_ context.Context, f domain.StatementFilter) ([]domain.StatementLine, int, error) {
+func (s *MemStore) ListStatement(_ context.Context, f domain.StatementFilter) ([]domain.StatementLine, *domain.StatementTotals, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	out := []domain.StatementLine{}
+	totals := &domain.StatementTotals{}
 	for _, tx := range s.Txs {
-		if (f.ConnectionID == "" || tx.ConnectionID == f.ConnectionID) && s.visible(tx, f.CompanyID) {
-			out = append(out, domain.StatementLine{ProcessedTransaction: *tx, BankName: s.Connections[tx.ConnectionID].BankCompe})
+		direction := domain.CreditDebitType(tx.CreditDebit).Direction()
+		if (f.ConnectionID != "" && tx.ConnectionID != f.ConnectionID) || !s.visible(tx, f.CompanyID) ||
+			(f.Direction != "" && direction != f.Direction) ||
+			(f.Search != "" && (tx.Transaction == nil || !strings.Contains(strings.ToLower(tx.Transaction.Description), strings.ToLower(f.Search)))) ||
+			(f.From != nil && tx.BookingDate.Before(*f.From)) || (f.To != nil && !tx.BookingDate.Before(f.To.AddDate(0, 0, 1))) {
+			continue
+		}
+		out = append(out, domain.StatementLine{ProcessedTransaction: *tx, BankName: s.Connections[tx.ConnectionID].BankCompe})
+		switch {
+		case direction == domain.DirectionDebit:
+			totals.Debit = totals.Debit.Add(tx.Amount.Abs())
+		case !strings.HasPrefix(tx.BankTransactionID, domain.OpeningBalancePrefix):
+			totals.Credit = totals.Credit.Add(tx.Amount.Abs())
 		}
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].BookingDate.After(out[j].BookingDate) })
-	total := len(out)
-	out = out[min(f.Offset, total):]
+	totals.Count = len(out)
+	out = out[min(f.Offset, len(out)):]
 	if f.Limit > 0 {
 		out = out[:min(f.Limit, len(out))]
 	}
-	return out, total, nil
+	return out, totals, nil
 }
 
 func (s *MemStore) GetSyncSummary(_ context.Context, companyID string) (*domain.SyncSummary, error) {
