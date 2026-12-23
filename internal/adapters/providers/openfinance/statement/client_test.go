@@ -94,6 +94,7 @@ func TestFetchTransactionsSuccess(t *testing.T) {
 	assert.Equal(t, "250.75", tx.Amount.StringFixed(2))
 	assert.Equal(t, "PIX RECEBIDO EMPRESA ABC", tx.Description)
 	assert.Equal(t, "12345678000199", tx.RawMetadata["partie_cnpj_cpf"])
+	assert.Equal(t, "12345678000199", tx.PayerDocument)
 }
 
 // TestFetchCurrentTransactionsSuccess tests querying the intraday transactions endpoint

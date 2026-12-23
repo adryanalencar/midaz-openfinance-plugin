@@ -139,6 +139,7 @@ func (c *Client) FetchTransactions(ctx context.Context, token, accountID string,
 			Amount:          amount,
 			CreditDebitType: domain.CreditDebitType(raw.CreditDebitType),
 			Description:     raw.TransactionName,
+			PayerDocument:   payerDocument(raw),
 			PaymentType:     raw.CompletedAuthorisedPaymentType,
 			Currency:        raw.TransactionAmount.Currency,
 			TransactionDate: dt,
@@ -217,6 +218,7 @@ func (c *Client) FetchCurrentTransactions(ctx context.Context, token, accountID 
 			Amount:          amount,
 			CreditDebitType: domain.CreditDebitType(raw.CreditDebitType),
 			Description:     raw.TransactionName,
+			PayerDocument:   payerDocument(raw),
 			PaymentType:     raw.CompletedAuthorisedPaymentType,
 			Currency:        raw.TransactionAmount.Currency,
 			TransactionDate: dt,
@@ -274,4 +276,12 @@ func (c *Client) doWithRetry(req *http.Request) (*http.Response, error) {
 	}
 
 	return c.httpClient.Do(req)
+}
+
+// payerDocument returns the CNPJ of who sent a credit. On a debit the counterparty is the payee.
+func payerDocument(raw AccountTransactionData) string {
+	if raw.CreditDebitType != string(domain.CreditDebitCredit) {
+		return ""
+	}
+	return domain.CompanyDocument(raw.PartieCnpjCpf)
 }
