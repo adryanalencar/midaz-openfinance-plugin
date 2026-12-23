@@ -73,9 +73,14 @@ func (c *Client) GetAccountByID(ctx context.Context, id string) (*domain.MidazAc
 	return c.getAccount(ctx, "get account by id", c.accountsURL()+"/"+url.PathEscape(id))
 }
 
-// GetAccountByAlias returns the account or ErrAccountNotFound.
+// GetAccountByAlias returns the account or ErrAccountNotFound. Midaz omits the metadata when reading
+// by alias, so the account is read again by id.
 func (c *Client) GetAccountByAlias(ctx context.Context, alias string) (*domain.MidazAccount, error) {
-	return c.getAccount(ctx, "get account by alias", c.accountsURL()+"/alias/"+url.PathEscape(alias))
+	acc, err := c.getAccount(ctx, "get account by alias", c.accountsURL()+"/alias/"+url.PathEscape(alias))
+	if err != nil {
+		return nil, err
+	}
+	return c.GetAccountByID(ctx, acc.ID)
 }
 
 func (c *Client) getAccount(ctx context.Context, op, reqURL string) (*domain.MidazAccount, error) {
