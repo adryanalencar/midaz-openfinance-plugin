@@ -68,6 +68,10 @@ type Config struct {
 	// in both plugins and in the reconciler. Required, no default.
 	InternalAPIToken string `env:"INTERNAL_API_TOKEN"`
 
+	// Secret of the Arcv gateway, the only public entry point. Requests with it act for the company
+	// in X-Arcv-Company-Id. Empty = the user-facing /v1 routes only accept INTERNAL_API_TOKEN.
+	GatewayAPIToken string `env:"GATEWAY_API_TOKEN"`
+
 	// Telemetry & Logging
 	OtelServiceName         string `env:"OTEL_RESOURCE_SERVICE_NAME" default:"plugin-openfinance"`
 	OtelLibraryName         string `env:"OTEL_LIBRARY_NAME" default:"midaz-plugin-openfinance"`
@@ -132,6 +136,12 @@ func (c *Config) Validate() error {
 	}
 	if len(c.InternalAPIToken) < MinSecretLength {
 		return fmt.Errorf("config: INTERNAL_API_TOKEN must be set (at least %d characters)", MinSecretLength)
+	}
+	if c.GatewayAPIToken != "" && len(c.GatewayAPIToken) < MinSecretLength {
+		return fmt.Errorf("config: GATEWAY_API_TOKEN must have at least %d characters", MinSecretLength)
+	}
+	if c.GatewayAPIToken == c.InternalAPIToken {
+		return fmt.Errorf("config: GATEWAY_API_TOKEN and INTERNAL_API_TOKEN must be different")
 	}
 	if c.PluggyEnabled() && len(c.PluggyWebhookSecrets()) == 0 {
 		return fmt.Errorf("config: PLUGGY_WEBHOOK_SECRET is required when the Pluggy provider is enabled")

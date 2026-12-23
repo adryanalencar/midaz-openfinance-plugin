@@ -23,6 +23,7 @@ services:
       # Secrets have no defaults: export them (or put them in .env) before `docker compose up`.
       - DB_PASSWORD=${DB_PASSWORD:?set DB_PASSWORD}
       - INTERNAL_API_TOKEN=${INTERNAL_API_TOKEN:?set INTERNAL_API_TOKEN (same value as in the receivables plugin and the Arcv reconciler; openssl rand -hex 32)}
+      - GATEWAY_API_TOKEN=${GATEWAY_API_TOKEN:-}
       - PLUGGY_WEBHOOK_SECRET=${PLUGGY_WEBHOOK_SECRET:-}
       - DB_NAME=plugin_openfinance
       - DB_SSLMODE=disable

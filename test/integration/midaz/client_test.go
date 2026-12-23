@@ -104,7 +104,7 @@ func TestClient_ListMotherAccountsFiltersByMetadata(t *testing.T) {
 		}
 	}
 
-	accs, err := c.ListMotherAccounts(ctx)
+	accs, err := c.ListMotherAccounts(ctx, "")
 	if err != nil {
 		t.Fatalf("ListMotherAccounts: %v", err)
 	}

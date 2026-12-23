@@ -20,7 +20,7 @@ func (h *MotherAccountHandler) Register(app *fiber.App) {
 	app.Get("/v1/mother-accounts", h.ListMotherAccounts)
 }
 
-// ListMotherAccounts returns the Midaz accounts marked as mother accounts.
+// ListMotherAccounts returns the Midaz accounts marked as mother accounts. A company only sees its own.
 // @Summary List Mother Accounts
 // @Description Returns the Midaz accounts with metadata arcv_role=mother_account
 // @Tags Accounts
@@ -34,7 +34,7 @@ func (h *MotherAccountHandler) ListMotherAccounts(c *fiber.Ctx) error {
 		})
 	}
 
-	accounts, err := h.midazClient.ListMotherAccounts(c.Context())
+	accounts, err := h.midazClient.ListMotherAccounts(c.Context(), callerCompany(c))
 	if err != nil {
 		return c.Status(fiber.StatusBadGateway).JSON(fiber.Map{
 			"error": err.Error(),

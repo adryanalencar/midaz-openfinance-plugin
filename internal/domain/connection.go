@@ -11,7 +11,8 @@ import (
 // supporting subaccount hierarchy under a Mother Account (CNPJ master) and reconciliation configuration.
 type BankConnection struct {
 	ID                               string    `json:"id"`
-	Provider                         string    `json:"provider"` // "openfinance" or "pluggy"
+	CompanyID                        string    `json:"companyId,omitempty"` // Owner company in the Arcv gateway, empty for connections created before companies existed
+	Provider                         string    `json:"provider"`            // "openfinance" or "pluggy"
 	BankCompe                        string    `json:"bankCompe"`
 	BankAccountID                    string    `json:"bankAccountId"`
 	MidazAccountAlias                string    `json:"midazAccountAlias"`
@@ -74,6 +75,7 @@ type ProcessedTransaction struct {
 
 // HeldTransactionFilter narrows the listing of lines awaiting reconciliation.
 type HeldTransactionFilter struct {
+	CompanyID    string // Optional: only connections of this company
 	ConnectionID string
 	Limit        int
 	Offset       int

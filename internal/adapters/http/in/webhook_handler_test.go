@@ -32,7 +32,7 @@ func TestHandlePluggyWebhookEndpoint(t *testing.T) {
 	wh := NewWebhookHandler(nil, []string{"whsec_old_secret", testPluggySecret})
 	now := time.Unix(1795000000, 0)
 	wh.now = func() time.Time { return now }
-	app := NewRouter(mh, sh, wh, nil, nil)
+	app := NewRouter(mh, sh, wh, nil, nil, "s3cret", testGatewayToken)
 
 	post := func(body []byte, sig string) int {
 		req := httptest.NewRequest(http.MethodPost, "/webhooks/pluggy", bytes.NewBuffer(body))
@@ -65,7 +65,7 @@ func TestHandlePluggyWebhookEndpoint(t *testing.T) {
 
 func TestHandlePluggyWebhook_NoSecretRejectsEverything(t *testing.T) {
 	wh := NewWebhookHandler(nil, nil)
-	app := NewRouter(nil, nil, wh, nil, nil)
+	app := NewRouter(nil, nil, wh, nil, nil, "s3cret", testGatewayToken)
 
 	body := []byte(`{"event": "transactions/created"}`)
 	req := httptest.NewRequest(http.MethodPost, "/webhooks/pluggy", bytes.NewBuffer(body))

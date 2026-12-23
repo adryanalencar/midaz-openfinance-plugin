@@ -34,7 +34,7 @@ func (h *OverviewHandler) Register(app *fiber.App) {
 // @Success 200 {object} map[string]any
 // @Router /v1/accounts [get]
 func (h *OverviewHandler) ListAccounts(c *fiber.Ctx) error {
-	items, err := h.overview.ListAccounts(c.Context())
+	items, err := h.overview.ListAccounts(c.Context(), callerCompany(c))
 	if err != nil {
 		return overviewError(c, err)
 	}
@@ -48,7 +48,7 @@ func (h *OverviewHandler) ListAccounts(c *fiber.Ctx) error {
 // @Success 200 {object} map[string]any
 // @Router /v1/consents [get]
 func (h *OverviewHandler) ListConsents(c *fiber.Ctx) error {
-	items, err := h.overview.ListConsents(c.Context())
+	items, err := h.overview.ListConsents(c.Context(), callerCompany(c))
 	if err != nil {
 		return overviewError(c, err)
 	}
@@ -75,6 +75,7 @@ func (h *OverviewHandler) ListTransactions(c *fiber.Ctx) error {
 	}
 
 	items, total, err := h.overview.ListTransactions(c.Context(), domain.StatementFilter{
+		CompanyID:    callerCompany(c),
 		ConnectionID: strings.TrimSpace(c.Query("connectionId")),
 		Limit:        limit,
 		Offset:       offset,

@@ -69,8 +69,8 @@ func newHeldFixture(t *testing.T, token string) (*testutil.MemStore, *fiber.App)
 	})
 	require.NoError(t, err)
 
-	ih := NewInternalHandler(store, command.NewResolveHeldTransactionUseCase(store, ledger), token)
-	return store, NewRouter(nil, nil, nil, nil, ih)
+	ih := NewInternalHandler(store, command.NewResolveHeldTransactionUseCase(store, ledger))
+	return store, NewRouter(nil, nil, nil, nil, ih, token, testGatewayToken)
 }
 
 type ledgerFunc func(ctx context.Context, tx domain.BankTransaction, target string, src ...string) error
@@ -119,6 +119,7 @@ func TestInternalHandler_ListAndPostHeld(t *testing.T) {
 	store, app := newHeldFixture(t, "s3cret")
 
 	req := httptest.NewRequest(http.MethodGet, "/v1/transactions/awaiting-reconciliation?connectionId=conn-1", nil)
+	req.Header.Set("Authorization", "Bearer s3cret")
 	resp, err := app.Test(req)
 	require.NoError(t, err)
 	assert.Equal(t, http.StatusOK, resp.StatusCode)
@@ -160,7 +161,7 @@ func TestInternalHandler_GetConnectionHidesCredentials(t *testing.T) {
 		ReconciliationEnabled: true, ReconciliationReceivablesAccount: "@loja_receivables",
 		Status: "EXPIRED", ConsentID: "consent-secret", AccessToken: "access-secret", RefreshToken: "refresh-secret",
 	}
-	app := NewRouter(nil, nil, nil, nil, NewInternalHandler(testutil.NewMemStore(conn), nil, "s3cret"))
+	app := NewRouter(nil, nil, nil, nil, NewInternalHandler(testutil.NewMemStore(conn), nil), "s3cret", testGatewayToken)
 
 	get := func(id, auth string) (int, string) {
 		req := httptest.NewRequest(http.MethodGet, "/v1/internal/connections/"+id, nil)

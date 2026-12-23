@@ -37,12 +37,13 @@ func NewGetSyncStatusUseCase(providerName string, repo domain.OverviewRepository
 	}
 }
 
-// Execute returns the synchronization status computed from what is stored.
-func (uc *GetSyncStatusUseCase) Execute(ctx context.Context) (*SyncStatusDTO, error) {
+// Execute returns the synchronization status computed from what is stored, for one company when
+// companyID is given.
+func (uc *GetSyncStatusUseCase) Execute(ctx context.Context, companyID string) (*SyncStatusDTO, error) {
 	if uc.repo == nil {
 		return nil, ErrStorageUnavailable
 	}
-	summary, err := uc.repo.GetSyncSummary(ctx)
+	summary, err := uc.repo.GetSyncSummary(ctx, companyID)
 	if err != nil {
 		return nil, err
 	}

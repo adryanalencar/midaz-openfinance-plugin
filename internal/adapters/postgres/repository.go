@@ -40,8 +40,8 @@ func (r *Repository) SaveConnection(ctx context.Context, conn *domain.BankConnec
 			id, provider, bank_compe, bank_account_id, midaz_account_alias,
 			mother_account_id, mother_account_alias, reconciliation_enabled,
 			reconciliation_receivables_account,
-			consent_id, access_token, refresh_token, token_expires_at, status, created_at, updated_at
-		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
+			consent_id, access_token, refresh_token, token_expires_at, status, created_at, updated_at, company_id
+		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
 		ON CONFLICT (id) DO UPDATE SET
 			access_token = EXCLUDED.access_token,
 			refresh_token = EXCLUDED.refresh_token,
@@ -57,90 +57,55 @@ func (r *Repository) SaveConnection(ctx context.Context, conn *domain.BankConnec
 		conn.MotherAccountID, conn.MotherAccountAlias, conn.ReconciliationEnabled,
 		conn.ReconciliationReceivablesAccount,
 		conn.ConsentID, conn.AccessToken, conn.RefreshToken, conn.TokenExpiresAt, conn.Status,
-		conn.CreatedAt, conn.UpdatedAt,
+		conn.CreatedAt, conn.UpdatedAt, nullIfEmpty(conn.CompanyID),
 	)
 	return err
 }
 
-// FindConnectionByID finds a connection by its primary ID.
-func (r *Repository) FindConnectionByID(ctx context.Context, id string) (*domain.BankConnection, error) {
-	query := `
-		SELECT id, provider, bank_compe, bank_account_id, midaz_account_alias,
+const connectionColumns = `id, provider, bank_compe, bank_account_id, midaz_account_alias,
 		       mother_account_id, mother_account_alias, reconciliation_enabled,
 		       reconciliation_receivables_account,
-		       consent_id, access_token, refresh_token, token_expires_at, status, created_at, updated_at
-		FROM bank_connections
-		WHERE id = $1;
-	`
+		       consent_id, access_token, refresh_token, token_expires_at, status, created_at, updated_at, company_id`
 
+// scanConnection reads connectionColumns.
+func scanConnection(row rowScanner) (*domain.BankConnection, error) {
 	var conn domain.BankConnection
-	var motherID, motherAlias, recAccount sql.NullString
+	var motherID, motherAlias, recAccount, companyID sql.NullString
 
-	err := r.db.QueryRowContext(ctx, query, id).Scan(
+	if err := row.Scan(
 		&conn.ID, &conn.Provider, &conn.BankCompe, &conn.BankAccountID, &conn.MidazAccountAlias,
 		&motherID, &motherAlias, &conn.ReconciliationEnabled, &recAccount,
 		&conn.ConsentID, &conn.AccessToken, &conn.RefreshToken, &conn.TokenExpiresAt, &conn.Status,
-		&conn.CreatedAt, &conn.UpdatedAt,
-	)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, nil
-	}
-	if err != nil {
+		&conn.CreatedAt, &conn.UpdatedAt, &companyID,
+	); err != nil {
 		return nil, err
 	}
 
-	if motherID.Valid {
-		conn.MotherAccountID = motherID.String
-	}
-	if motherAlias.Valid {
-		conn.MotherAccountAlias = motherAlias.String
-	}
-	if recAccount.Valid {
-		conn.ReconciliationReceivablesAccount = recAccount.String
-	}
-
+	conn.MotherAccountID = motherID.String
+	conn.MotherAccountAlias = motherAlias.String
+	conn.ReconciliationReceivablesAccount = recAccount.String
+	conn.CompanyID = companyID.String
 	return &conn, nil
+}
+
+// FindConnectionByID finds a connection by its primary ID.
+func (r *Repository) FindConnectionByID(ctx context.Context, id string) (*domain.BankConnection, error) {
+	return r.findConnection(ctx, `id = $1`, id)
 }
 
 // FindConnectionByAccountID finds a bank connection by its external account ID or primary ID.
 func (r *Repository) FindConnectionByAccountID(ctx context.Context, accountID string) (*domain.BankConnection, error) {
-	query := `
-		SELECT id, provider, bank_compe, bank_account_id, midaz_account_alias,
-		       mother_account_id, mother_account_alias, reconciliation_enabled,
-		       reconciliation_receivables_account,
-		       consent_id, access_token, refresh_token, token_expires_at, status, created_at, updated_at
-		FROM bank_connections
-		WHERE bank_account_id = $1 OR id = $1
-		LIMIT 1;
-	`
+	return r.findConnection(ctx, `bank_account_id = $1 OR id = $1`, accountID)
+}
 
-	var conn domain.BankConnection
-	var motherID, motherAlias, recAccount sql.NullString
+func (r *Repository) findConnection(ctx context.Context, where, arg string) (*domain.BankConnection, error) {
+	query := `SELECT ` + connectionColumns + ` FROM bank_connections WHERE ` + where + ` LIMIT 1;`
 
-	err := r.db.QueryRowContext(ctx, query, accountID).Scan(
-		&conn.ID, &conn.Provider, &conn.BankCompe, &conn.BankAccountID, &conn.MidazAccountAlias,
-		&motherID, &motherAlias, &conn.ReconciliationEnabled, &recAccount,
-		&conn.ConsentID, &conn.AccessToken, &conn.RefreshToken, &conn.TokenExpiresAt, &conn.Status,
-		&conn.CreatedAt, &conn.UpdatedAt,
-	)
+	conn, err := scanConnection(r.db.QueryRowContext(ctx, query, arg))
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
-	if err != nil {
-		return nil, err
-	}
-
-	if motherID.Valid {
-		conn.MotherAccountID = motherID.String
-	}
-	if motherAlias.Valid {
-		conn.MotherAccountAlias = motherAlias.String
-	}
-	if recAccount.Valid {
-		conn.ReconciliationReceivablesAccount = recAccount.String
-	}
-
-	return &conn, nil
+	return conn, err
 }
 
 // UpdateConnectionStatus updates the status of the connections matching a connection ID, a bank account
@@ -157,16 +122,7 @@ func (r *Repository) UpdateConnectionStatus(ctx context.Context, id, status stri
 
 // ListActiveConnections returns all active bank connections scheduled for synchronization.
 func (r *Repository) ListActiveConnections(ctx context.Context) ([]domain.BankConnection, error) {
-	query := `
-		SELECT id, provider, bank_compe, bank_account_id, midaz_account_alias,
-		       mother_account_id, mother_account_alias, reconciliation_enabled,
-		       reconciliation_receivables_account,
-		       consent_id, access_token, refresh_token, token_expires_at, status, created_at, updated_at
-		FROM bank_connections
-		WHERE status = 'ACTIVE';
-	`
-
-	rows, err := r.db.QueryContext(ctx, query)
+	rows, err := r.db.QueryContext(ctx, `SELECT `+connectionColumns+` FROM bank_connections WHERE status = 'ACTIVE';`)
 	if err != nil {
 		return nil, err
 	}
@@ -174,29 +130,11 @@ func (r *Repository) ListActiveConnections(ctx context.Context) ([]domain.BankCo
 
 	var connections []domain.BankConnection
 	for rows.Next() {
-		var conn domain.BankConnection
-		var motherID, motherAlias, recAccount sql.NullString
-
-		if err := rows.Scan(
-			&conn.ID, &conn.Provider, &conn.BankCompe, &conn.BankAccountID, &conn.MidazAccountAlias,
-			&motherID, &motherAlias, &conn.ReconciliationEnabled, &recAccount,
-			&conn.ConsentID, &conn.AccessToken, &conn.RefreshToken, &conn.TokenExpiresAt, &conn.Status,
-			&conn.CreatedAt, &conn.UpdatedAt,
-		); err != nil {
+		conn, err := scanConnection(rows)
+		if err != nil {
 			return nil, err
 		}
-
-		if motherID.Valid {
-			conn.MotherAccountID = motherID.String
-		}
-		if motherAlias.Valid {
-			conn.MotherAccountAlias = motherAlias.String
-		}
-		if recAccount.Valid {
-			conn.ReconciliationReceivablesAccount = recAccount.String
-		}
-
-		connections = append(connections, conn)
+		connections = append(connections, *conn)
 	}
 
 	return connections, rows.Err()
@@ -403,6 +341,10 @@ func (r *Repository) ListAwaitingReconciliation(ctx context.Context, filter doma
 		args = append(args, filter.ConnectionID)
 		where += fmt.Sprintf(" AND connection_id = $%d", len(args))
 	}
+	if filter.CompanyID != "" {
+		args = append(args, filter.CompanyID)
+		where += " AND " + companyLines(len(args))
+	}
 	args = append(args, limit, offset)
 
 	query := fmt.Sprintf(`SELECT %s FROM processed_transactions WHERE %s
@@ -424,6 +366,11 @@ func (r *Repository) ListAwaitingReconciliation(ctx context.Context, filter doma
 		items = append(items, *tx)
 	}
 	return items, rows.Err()
+}
+
+// companyLines restricts processed_transactions to the connections of the company in argument n.
+func companyLines(n int) string {
+	return fmt.Sprintf("connection_id IN (SELECT id FROM bank_connections WHERE company_id = $%d)", n)
 }
 
 // ClaimHeldTransaction atomically moves a held line to POSTING so only one caller can post it.

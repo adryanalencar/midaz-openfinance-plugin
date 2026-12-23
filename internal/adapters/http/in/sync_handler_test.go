@@ -20,10 +20,11 @@ func TestTriggerSyncValidation(t *testing.T) {
 	mh := NewManifestHandler(cfg)
 	statusQ := query.NewGetSyncStatusUseCase("openfinance", testutil.NewMemStore())
 	sh := NewSyncHandler(nil, statusQ)
-	app := NewRouter(mh, sh, nil, nil, nil)
+	app := NewRouter(mh, sh, nil, nil, nil, "s3cret", testGatewayToken)
 
 	// 1. Missing required fields
 	req := httptest.NewRequest(http.MethodPost, "/v1/sync", bytes.NewBuffer([]byte(`{}`)))
+	req.Header.Set("Authorization", "Bearer s3cret")
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := app.Test(req, -1)
 
@@ -38,6 +39,7 @@ func TestTriggerSyncValidation(t *testing.T) {
 	bodyBytes, _ := json.Marshal(validBody)
 
 	reqValid := httptest.NewRequest(http.MethodPost, "/v1/sync", bytes.NewBuffer(bodyBytes))
+	reqValid.Header.Set("Authorization", "Bearer s3cret")
 	reqValid.Header.Set("Content-Type", "application/json")
 	respValid, err := app.Test(reqValid, -1)
 
@@ -51,9 +53,10 @@ func TestGetSyncStatusEndpoint(t *testing.T) {
 	mh := NewManifestHandler(cfg)
 	statusQ := query.NewGetSyncStatusUseCase("openfinance", testutil.NewMemStore())
 	sh := NewSyncHandler(nil, statusQ)
-	app := NewRouter(mh, sh, nil, nil, nil)
+	app := NewRouter(mh, sh, nil, nil, nil, "s3cret", testGatewayToken)
 
 	req := httptest.NewRequest(http.MethodGet, "/v1/sync/status", nil)
+	req.Header.Set("Authorization", "Bearer s3cret")
 	resp, err := app.Test(req, -1)
 
 	assert.NoError(t, err)

@@ -194,6 +194,23 @@ Posting is guarded by an atomic claim, so a line is never posted twice. A second
 `mark-processed` for a line this plugin already posted, answers `409`. A failed Midaz post
 returns the line to `AWAITING_RECONCILIATION`.
 
+### 5. Companies and access
+
+Every `/v1` route outside `/v1/internal` needs one of two callers. There is no CORS: browsers only reach the plugin through the gateway.
+
+| Token (`Authorization: Bearer`) | Caller | Reach |
+| --- | --- | --- |
+| `GATEWAY_API_TOKEN` | Arcv gateway, with the company in `X-Arcv-Company-Id` and its CNPJ in `X-Arcv-Company-Document` | Only what belongs to that company. Anything else answers `404` |
+| `INTERNAL_API_TOKEN` | Arcv reconciler and receivables plugin | Every company |
+
+For a company:
+
+* The Connect Token always carries the company as `clientUserId`, and only Pluggy items created with it can be listed or connected.
+* The mother account must carry the company in the Midaz metadata `arcv_company_id`. A new one can only be created for the company's own CNPJ.
+* `POST /v1/sync` only needs `bank_account_id`. The target is always the Midaz account stored in the connection.
+
+`company_id` is stored on the bank connection. Connections and mother accounts created before companies existed have none, and are invisible through the gateway until they are linked.
+
 ## Operational Architecture
 
 Built with **Hexagonal Architecture (Ports and Adapters)** and **CQRS**:

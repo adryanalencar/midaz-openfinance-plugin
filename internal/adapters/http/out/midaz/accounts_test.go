@@ -67,10 +67,37 @@ func TestCreateAccountSurfacesMidazError(t *testing.T) {
 func TestListMotherAccountsFiltersByMetadata(t *testing.T) {
 	c := newAccountsTestClient(t, func(w http.ResponseWriter, r *http.Request) {
 		assert.Equal(t, RoleMotherAccount, r.URL.Query().Get("metadata."+MetadataRole))
-		_, _ = w.Write([]byte(`{"items": [{"id": "m1", "alias": "@merchant_alpha", "assetCode": "BRL", "metadata": {"document": "11222333000181"}}]}`))
+		_, _ = w.Write([]byte(`{"items": [{"id": "m1", "alias": "@merchant_alpha", "assetCode": "BRL", "metadata": {"arcv_role": "mother_account", "document": "11222333000181"}}]}`))
 	})
-	items, err := c.ListMotherAccounts(context.Background())
+	items, err := c.ListMotherAccounts(context.Background(), "")
 	require.NoError(t, err)
 	require.Len(t, items, 1)
 	assert.Equal(t, "@merchant_alpha", items[0].AliasValue())
+}
+
+func TestListMotherAccountsOfCompany(t *testing.T) {
+	const company = "aaaaaaaa-0000-4000-8000-000000000001"
+	pages := 0
+	c := newAccountsTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		pages++
+		q := r.URL.Query()
+		assert.Equal(t, company, q.Get("metadata."+MetadataCompanyID))
+		assert.Empty(t, q.Get("metadata."+MetadataRole), "Midaz only honours one metadata filter")
+		if q.Get("page") == "3" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		// Full pages: one mother account, the rest are subaccounts of the same company.
+		items := make([]map[string]any, 100)
+		for i := range items {
+			items[i] = map[string]any{"id": "sub", "metadata": map[string]any{MetadataCompanyID: company, MetadataRole: RoleOpenFinanceAccount}}
+		}
+		items[7] = map[string]any{"id": "mother-" + q.Get("page"), "metadata": map[string]any{MetadataCompanyID: company, MetadataRole: RoleMotherAccount}}
+		_ = json.NewEncoder(w).Encode(map[string]any{"items": items})
+	})
+	items, err := c.ListMotherAccounts(context.Background(), company)
+	require.NoError(t, err)
+	assert.Equal(t, 3, pages)
+	require.Len(t, items, 2)
+	assert.Equal(t, "mother-2", items[1].ID)
 }

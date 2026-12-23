@@ -119,16 +119,18 @@ func TestPluggyEndpoints(t *testing.T) {
 	mh := NewManifestHandler(cfg)
 	sh := NewSyncHandler(nil, nil)
 	ph := NewPluggyHandler(pluggyClient, createConnCmd)
-	app := NewRouter(mh, sh, nil, ph, nil)
+	app := NewRouter(mh, sh, nil, ph, nil, "s3cret", testGatewayToken)
 
 	// 1. POST /v1/connect-token/pluggy
 	reqToken := httptest.NewRequest(http.MethodPost, "/v1/connect-token/pluggy", nil)
+	reqToken.Header.Set("Authorization", "Bearer s3cret")
 	respToken, err := app.Test(reqToken, -1)
 	assert.NoError(t, err)
 	assert.Equal(t, fiber.StatusOK, respToken.StatusCode)
 
 	// 2. POST /v1/connections/pluggy - Validation Error
 	reqBadConn := httptest.NewRequest(http.MethodPost, "/v1/connections/pluggy", bytes.NewBuffer([]byte(`{}`)))
+	reqBadConn.Header.Set("Authorization", "Bearer s3cret")
 	reqBadConn.Header.Set("Content-Type", "application/json")
 	respBadConn, err := app.Test(reqBadConn, -1)
 	assert.NoError(t, err)
@@ -142,6 +144,7 @@ func TestPluggyEndpoints(t *testing.T) {
 	}
 	bodyBytes, _ := json.Marshal(validPayload)
 	reqValidConn := httptest.NewRequest(http.MethodPost, "/v1/connections/pluggy", bytes.NewBuffer(bodyBytes))
+	reqValidConn.Header.Set("Authorization", "Bearer s3cret")
 	reqValidConn.Header.Set("Content-Type", "application/json")
 	respValidConn, err := app.Test(reqValidConn, -1)
 	assert.NoError(t, err)
@@ -154,6 +157,7 @@ func TestPluggyEndpoints(t *testing.T) {
 		"motherAccountId": motherID,
 	})
 	reqWrong := httptest.NewRequest(http.MethodPost, "/v1/connections/pluggy", bytes.NewBuffer(wrongPayload))
+	reqWrong.Header.Set("Authorization", "Bearer s3cret")
 	reqWrong.Header.Set("Content-Type", "application/json")
 	respWrong, err := app.Test(reqWrong, -1)
 	assert.NoError(t, err)
@@ -161,6 +165,7 @@ func TestPluggyEndpoints(t *testing.T) {
 
 	// 5. GET /v1/pluggy/items/:itemId/accounts
 	reqList := httptest.NewRequest(http.MethodGet, "/v1/pluggy/items/item-123/accounts", nil)
+	reqList.Header.Set("Authorization", "Bearer s3cret")
 	respList, err := app.Test(reqList, -1)
 	assert.NoError(t, err)
 	assert.Equal(t, fiber.StatusOK, respList.StatusCode)

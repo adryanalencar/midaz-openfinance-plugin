@@ -89,9 +89,9 @@ func NewOverviewUseCase(repo domain.OverviewRepository, provider domain.OpenFina
 	return &OverviewUseCase{repo: repo, details: details, logger: logger, now: time.Now}
 }
 
-// ListAccounts returns the connected bank accounts.
-func (uc *OverviewUseCase) ListAccounts(ctx context.Context) ([]AccountView, error) {
-	conns, err := uc.connections(ctx)
+// ListAccounts returns the connected bank accounts of a company, or all of them without companyID.
+func (uc *OverviewUseCase) ListAccounts(ctx context.Context, companyID string) ([]AccountView, error) {
+	conns, err := uc.connections(ctx, companyID)
 	if err != nil {
 		return nil, err
 	}
@@ -135,8 +135,8 @@ func (uc *OverviewUseCase) ListAccounts(ctx context.Context) ([]AccountView, err
 }
 
 // ListConsents groups the connections by the consent that authorized them.
-func (uc *OverviewUseCase) ListConsents(ctx context.Context) ([]ConsentView, error) {
-	conns, err := uc.connections(ctx)
+func (uc *OverviewUseCase) ListConsents(ctx context.Context, companyID string) ([]ConsentView, error) {
+	conns, err := uc.connections(ctx, companyID)
 	if err != nil {
 		return nil, err
 	}
@@ -229,11 +229,11 @@ func (uc *OverviewUseCase) ListTransactions(ctx context.Context, filter domain.S
 	return views, total, nil
 }
 
-func (uc *OverviewUseCase) connections(ctx context.Context) ([]domain.ConnectionOverview, error) {
+func (uc *OverviewUseCase) connections(ctx context.Context, companyID string) ([]domain.ConnectionOverview, error) {
 	if uc.repo == nil {
 		return nil, ErrStorageUnavailable
 	}
-	return uc.repo.ListConnections(ctx)
+	return uc.repo.ListConnections(ctx, companyID)
 }
 
 func (uc *OverviewUseCase) canDescribe(c domain.ConnectionOverview) bool {
