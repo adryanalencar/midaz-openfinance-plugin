@@ -153,3 +153,33 @@ func TestInternalHandler_ListAndPostHeld(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, http.StatusNotFound, resp.StatusCode)
 }
+
+func TestInternalHandler_GetConnectionHidesCredentials(t *testing.T) {
+	conn := domain.BankConnection{
+		ID: "conn-1", MidazAccountAlias: "@loja_of_sicredi", MotherAccountAlias: "@loja",
+		ReconciliationEnabled: true, ReconciliationReceivablesAccount: "@loja_receivables",
+		Status: "EXPIRED", ConsentID: "consent-secret", AccessToken: "access-secret", RefreshToken: "refresh-secret",
+	}
+	app := NewRouter(nil, nil, nil, nil, NewInternalHandler(testutil.NewMemStore(conn), nil, "s3cret"))
+
+	get := func(id, auth string) (int, string) {
+		req := httptest.NewRequest(http.MethodGet, "/v1/internal/connections/"+id, nil)
+		req.Header.Set("Authorization", auth)
+		resp, err := app.Test(req)
+		require.NoError(t, err)
+		var buf bytes.Buffer
+		_, _ = buf.ReadFrom(resp.Body)
+		return resp.StatusCode, buf.String()
+	}
+
+	status, body := get("conn-1", "Bearer s3cret")
+	assert.Equal(t, http.StatusOK, status)
+	assert.Contains(t, body, `"midazAccountAlias":"@loja_of_sicredi"`)
+	assert.Contains(t, body, `"reconciliationReceivablesAccount":"@loja_receivables"`)
+	assert.NotContains(t, body, "secret")
+
+	status, _ = get("conn-1", "Bearer wrong")
+	assert.Equal(t, http.StatusUnauthorized, status)
+	status, _ = get("missing", "Bearer s3cret")
+	assert.Equal(t, http.StatusNotFound, status)
+}
