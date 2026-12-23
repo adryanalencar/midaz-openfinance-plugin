@@ -213,7 +213,7 @@ func (s *MemStore) ListStatement(_ context.Context, f domain.StatementFilter) ([
 		direction := domain.CreditDebitType(tx.CreditDebit).Direction()
 		if (f.ConnectionID != "" && tx.ConnectionID != f.ConnectionID) || !s.visible(tx, f.CompanyID) ||
 			(f.Direction != "" && direction != f.Direction) ||
-			(f.Search != "" && (tx.Transaction == nil || !strings.Contains(strings.ToLower(tx.Transaction.Description), strings.ToLower(f.Search)))) ||
+			(f.Search != "" && (tx.Transaction == nil || !strings.Contains(strings.ToLower(tx.Transaction.Description+"\n"+tx.Transaction.CounterpartyName), strings.ToLower(f.Search)))) ||
 			(f.From != nil && tx.BookingDate.Before(*f.From)) || (f.To != nil && !tx.BookingDate.Before(f.To.AddDate(0, 0, 1))) {
 			continue
 		}

@@ -371,12 +371,21 @@ type RawPluggyTransaction struct {
 	Date        string         `json:"date"`
 	Currency    string         `json:"currencyCode"`
 	PaymentData RawPaymentData `json:"paymentData"`
+	Operation   string         `json:"operationType"` // PIX, TED, BOLETO, CARTAO...
+	Merchant    struct {
+		Name         string `json:"name"`
+		BusinessName string `json:"businessName"`
+	} `json:"merchant"`
 }
 
 // RawPaymentData identifies the parties of a transfer. Pluggy omits what the bank does not inform.
 type RawPaymentData struct {
 	PaymentMethod string `json:"paymentMethod"`
-	Payer         struct {
+	Receiver      struct {
+		Name string `json:"name"`
+	} `json:"receiver"`
+	Payer struct {
+		Name           string `json:"name"`
 		DocumentNumber struct {
 			Value string `json:"value"` // formatted CPF or CNPJ
 		} `json:"documentNumber"`
@@ -575,23 +584,37 @@ func mapRawTransaction(raw RawPluggyTransaction, defaultAccountID string) (domai
 		}
 	}
 
-	payer := ""
+	payer, counterparty := "", ""
 	if creditDebit == domain.CreditDebitCredit { // on a debit the payer is the account holder
 		payer = domain.CompanyDocument(raw.PaymentData.Payer.DocumentNumber.Value)
+		counterparty = firstFilled(raw.PaymentData.Payer.Name)
+	} else {
+		counterparty = firstFilled(raw.PaymentData.Receiver.Name, raw.Merchant.Name, raw.Merchant.BusinessName)
 	}
 
 	return domain.BankTransaction{
-		ID:              raw.ID,
-		AccountID:       defaultAccountID,
-		Amount:          amountDec,
-		CreditDebitType: creditDebit,
-		Description:     raw.Description,
-		PayerDocument:   payer,
-		PaymentType:     raw.PaymentData.PaymentMethod,
-		Currency:        raw.Currency,
-		TransactionDate: dt,
-		BookingDateTime: dt,
+		ID:               raw.ID,
+		AccountID:        defaultAccountID,
+		Amount:           amountDec,
+		CreditDebitType:  creditDebit,
+		Description:      raw.Description,
+		PayerDocument:    payer,
+		PaymentType:      firstFilled(raw.PaymentData.PaymentMethod, raw.Operation),
+		CounterpartyName: counterparty,
+		Currency:         raw.Currency,
+		TransactionDate:  dt,
+		BookingDateTime:  dt,
 	}, nil
+}
+
+// firstFilled returns the first value that is not blank, trimmed.
+func firstFilled(values ...string) string {
+	for _, v := range values {
+		if v = strings.TrimSpace(v); v != "" {
+			return v
+		}
+	}
+	return ""
 }
 
 // HealthCheck validates connectivity and active credentials with the Pluggy API.

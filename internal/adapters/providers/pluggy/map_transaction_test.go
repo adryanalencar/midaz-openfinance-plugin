@@ -36,3 +36,22 @@ func TestMapRawTransaction_PayerDocument(t *testing.T) {
 		})
 	}
 }
+
+func TestMapRawTransaction_CounterpartyAndType(t *testing.T) {
+	const parties = `"paymentData":{"paymentMethod":"PIX","payer":{"name":" Maria Souza "},"receiver":{"name":"Padaria Sol"}}`
+	for name, tc := range map[string]struct{ fields, who, kind string }{
+		"credit shows who sent":        {`"type":"CREDIT",` + parties, "Maria Souza", "PIX"},
+		"debit shows who received":     {`"type":"DEBIT",` + parties, "Padaria Sol", "PIX"},
+		"debit falls back to merchant": {`"type":"DEBIT","operationType":"CARTAO","merchant":{"name":null,"businessName":"Mercado Bom"}`, "Mercado Bom", "CARTAO"},
+		"nothing informed":             {`"type":"CREDIT","operationType":null,"merchant":null,"paymentData":null`, "", ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var raw RawPluggyTransaction
+			require.NoError(t, json.Unmarshal([]byte(`{"id":"t1","amount":10,"date":"2026-11-19",`+tc.fields+`}`), &raw))
+			tx, err := mapRawTransaction(raw, "acc")
+			require.NoError(t, err)
+			assert.Equal(t, tc.who, tx.CounterpartyName)
+			assert.Equal(t, tc.kind, tx.PaymentType)
+		})
+	}
+}

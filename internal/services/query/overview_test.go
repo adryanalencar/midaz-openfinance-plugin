@@ -109,7 +109,7 @@ func TestListTransactionsMapsDirectionAndReconciliation(t *testing.T) {
 		require.NoError(t, store.RecordProcessedTransaction(ctx, &domain.ProcessedTransaction{
 			ConnectionID: "c1", BankTransactionID: id, CreditDebit: creditDebit, Status: status, SourceAccountAlias: source,
 			Amount: decimal.NewFromInt(10), BookingDate: time.Date(2026, 12, day, 0, 0, 0, 0, time.UTC),
-			Transaction: &domain.BankTransaction{Description: "line " + id},
+			Transaction: &domain.BankTransaction{Description: "line " + id, CounterpartyName: "Maria", PaymentType: "PIX"},
 		}))
 	}
 	add(5, "held", "CREDITO", domain.TxStatusAwaitingReconciliation, "")
@@ -131,6 +131,8 @@ func TestListTransactionsMapsDirectionAndReconciliation(t *testing.T) {
 	assert.Equal(t, []row{{"held", "CREDIT", true}, {"card", "CREDIT", true}, {"pix", "CREDIT", false}, {"debit", "DEBIT", false}}, rows)
 	assert.Equal(t, "Itaú", got[0].Bank)
 	assert.Equal(t, "line held", got[0].Description)
+	assert.Equal(t, "Maria", got[0].CounterpartyName)
+	assert.Equal(t, "PIX", got[0].PaymentType)
 }
 
 func TestListTransactionsFiltersAndTotals(t *testing.T) {
@@ -140,7 +142,7 @@ func TestListTransactionsFiltersAndTotals(t *testing.T) {
 		require.NoError(t, store.RecordProcessedTransaction(ctx, &domain.ProcessedTransaction{
 			ConnectionID: "c1", BankTransactionID: id, CreditDebit: creditDebit, Status: domain.TxStatusPostedDirect,
 			Amount: decimal.NewFromInt(amount), BookingDate: time.Date(2026, 12, day, 3, 0, 0, 0, time.UTC),
-			Transaction: &domain.BankTransaction{Description: description},
+			Transaction: &domain.BankTransaction{Description: description, CounterpartyName: "Loja " + id},
 		}))
 	}
 	add(1, domain.OpeningBalancePrefix+"c1", "CREDITO", "Saldo inicial", 1000)
@@ -159,6 +161,7 @@ func TestListTransactionsFiltersAndTotals(t *testing.T) {
 		"totals ignore the page":        {domain.StatementFilter{Limit: 1}, 4, 100, 50},
 		"only debits":                   {domain.StatementFilter{Direction: domain.DirectionDebit}, 1, 0, 50},
 		"search ignores case":           {domain.StatementFilter{Search: "pix"}, 2, 100, 0},
+		"search finds the name":         {domain.StatementFilter{Search: "loja rent"}, 1, 0, 50},
 		"both days are included":        {domain.StatementFilter{From: day(2), To: day(3)}, 2, 70, 50},
 	} {
 		_, totals, err := uc.ListTransactions(ctx, tc.filter)

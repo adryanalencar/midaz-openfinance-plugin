@@ -62,8 +62,10 @@ type TransactionView struct {
 	ConnectionID         string          `json:"connectionId"`
 	Bank                 string          `json:"bank"`
 	Description          string          `json:"description"`
-	Type                 string          `json:"type"`   // CREDIT or DEBIT
-	Amount               decimal.Decimal `json:"amount"` // always positive, see Type
+	CounterpartyName     string          `json:"counterpartyName,omitempty"` // who sent a credit or received a debit
+	PaymentType          string          `json:"paymentType,omitempty"`      // PIX, TED, BOLETO...
+	Type                 string          `json:"type"`                       // CREDIT or DEBIT
+	Amount               decimal.Decimal `json:"amount"`                     // always positive, see Type
 	BookingDate          *time.Time      `json:"bookingDateTime,omitempty"`
 	Status               string          `json:"status"`
 	ReconciliationFlag   bool            `json:"reconciliationFlag"`
@@ -220,6 +222,8 @@ func (uc *OverviewUseCase) ListTransactions(ctx context.Context, filter domain.S
 		}
 		if l.Transaction != nil {
 			view.Description = l.Transaction.Description
+			view.CounterpartyName = l.Transaction.CounterpartyName
+			view.PaymentType = l.Transaction.PaymentType
 		}
 		if !l.BookingDate.IsZero() {
 			view.BookingDate = &l.BookingDate
