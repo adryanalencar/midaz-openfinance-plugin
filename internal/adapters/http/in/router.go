@@ -54,6 +54,7 @@ func NewRouter(mh *ManifestHandler, sh *SyncHandler, wh *WebhookHandler, ph *Plu
 		v1.Post("/connections/pluggy", ph.CreateConnection)
 		v1.Post("/connections/:connectionId/renew", ph.RenewConnection)
 		v1.Post("/connections/:connectionId/refresh", ph.RefreshConnection)
+		v1.Delete("/connections/:connectionId", ph.Disconnect)
 		v1.Get("/pluggy/items/:itemId/accounts", ph.ListItemAccounts)
 	}
 

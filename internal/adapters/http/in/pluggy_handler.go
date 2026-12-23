@@ -124,6 +124,18 @@ func (h *PluggyHandler) RefreshConnection(c *fiber.Ctx) error {
 	return c.Status(fiber.StatusOK).JSON(fiber.Map{"status": status})
 }
 
+// Disconnect ends the connection of a bank account. What was already ingested stays.
+func (h *PluggyHandler) Disconnect(c *fiber.Ctx) error {
+	conn, err := h.ownConnection(c)
+	if err != nil {
+		return itemError(c, err)
+	}
+	if err := h.createConnectionCmd.Disconnect(c.Context(), conn); err != nil {
+		return itemError(c, err)
+	}
+	return c.SendStatus(fiber.StatusNoContent)
+}
+
 // ownConnection loads the Pluggy connection in :connectionId. The one of another company does not exist
 // for the caller.
 func (h *PluggyHandler) ownConnection(c *fiber.Ctx) (*domain.BankConnection, error) {

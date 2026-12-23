@@ -12,12 +12,15 @@ import (
 	"github.com/LerianStudio/midaz-plugin-openfinance/internal/adapters/http/out/midaz"
 	"github.com/LerianStudio/midaz-plugin-openfinance/internal/bootstrap"
 	"github.com/LerianStudio/midaz-plugin-openfinance/internal/domain"
+	"github.com/LerianStudio/midaz-plugin-openfinance/internal/testutil"
 	"github.com/shopspring/decimal"
 	"github.com/stretchr/testify/assert"
 )
 
 // mockStorageRepo implements domain.StorageRepository in-memory for testing
 type mockStorageRepo struct {
+	*testutil.MemStore // for what the tests here do not look at
+
 	connections  []domain.BankConnection
 	checkpoints  map[string]*domain.SyncCheckpoint
 	processedMap map[string]bool
@@ -27,6 +30,7 @@ type mockStorageRepo struct {
 
 func newMockStorageRepo() *mockStorageRepo {
 	return &mockStorageRepo{
+		MemStore:     testutil.NewMemStore(),
 		connections:  make([]domain.BankConnection, 0),
 		checkpoints:  make(map[string]*domain.SyncCheckpoint),
 		processedMap: make(map[string]bool),
@@ -311,4 +315,37 @@ func TestSyncWorkerAsksAgainForRefusedLines(t *testing.T) {
 	cp, err = storage.GetCheckpoint(context.Background(), "conn")
 	assert.NoError(t, err)
 	assert.Equal(t, "SUCCESS", cp.Status)
+}
+
+// A pending line is not posted, and is asked for again until the bank settles it, even if newer lines
+// are ingested meanwhile.
+func TestSyncWorkerWaitsForPendingLines(t *testing.T) {
+	posted := 0
+	midazServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		posted++
+		w.WriteHeader(http.StatusCreated)
+	}))
+	defer midazServer.Close()
+
+	cfg := &bootstrap.Config{MidazTransactionURL: midazServer.URL}
+	storage := newMockStorageRepo()
+	_ = storage.SaveConnection(context.Background(), &domain.BankConnection{ID: "conn", BankAccountID: "acc", MidazAccountAlias: "@loja", Status: "ACTIVE"})
+	blocked := time.Now().UTC().AddDate(0, 0, -10)
+	newest := time.Now().UTC().Add(-time.Hour)
+	provider := &mockWorkerProvider{txs: []domain.BankTransaction{
+		{ID: "TX-NEW", Amount: decimal.NewFromInt(10), CreditDebitType: domain.CreditDebitCredit, BookingDateTime: newest},
+		{ID: "TX-BLOCKED", Amount: decimal.NewFromInt(97), CreditDebitType: domain.CreditDebitCredit, BookingDateTime: blocked, Pending: true},
+		{ID: "TX-SCHEDULED", Amount: decimal.NewFromInt(5), CreditDebitType: domain.CreditDebitDebit, BookingDateTime: newest.AddDate(0, 0, 9), Pending: true},
+	}}
+	worker := NewSyncWorker(cfg, storage, provider, midaz.NewMidazClient(cfg), &libLog.NoneLogger{})
+
+	worker.runSyncCycle(context.Background())
+	cp, _ := storage.GetCheckpoint(context.Background(), "conn")
+	assert.Equal(t, 1, posted)
+	assert.Equal(t, "SUCCESS", cp.Status)
+	assert.Equal(t, blocked, cp.LastBookingDate)
+
+	provider.txs[1].Pending = false
+	worker.runSyncCycle(context.Background())
+	assert.Equal(t, 2, posted)
 }

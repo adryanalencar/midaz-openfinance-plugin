@@ -51,8 +51,9 @@ func (uc *HandlePluggyWebhookUseCase) Execute(ctx context.Context, event *pluggy
 	uc.logger.Infof("Processing Pluggy webhook event: %s (eventId: %s, itemId: %s)", event.Event, event.EventID, event.ItemID)
 
 	switch event.Event {
-	case "transactions/created":
-		return uc.handleTransactionsCreated(ctx, event)
+	// An update is how a pending line becomes settled. The lines already ingested are skipped.
+	case "transactions/created", "transactions/updated":
+		return uc.handleTransactions(ctx, event)
 
 	case "item/updated", "item/login_succeeded":
 		return uc.updateItemStatus(ctx, event.ItemID, "ACTIVE")
@@ -64,7 +65,7 @@ func (uc *HandlePluggyWebhookUseCase) Execute(ctx context.Context, event *pluggy
 		return uc.updateItemStatus(ctx, event.ItemID, "WAITING_USER_INPUT")
 
 	case "item/deleted":
-		return uc.updateItemStatus(ctx, event.ItemID, "DISCONNECTED")
+		return uc.updateItemStatus(ctx, event.ItemID, domain.ConnectionDisconnected)
 
 	default:
 		uc.logger.Infof("Ignoring unhandled Pluggy event: %s", event.Event)
@@ -72,7 +73,7 @@ func (uc *HandlePluggyWebhookUseCase) Execute(ctx context.Context, event *pluggy
 	}
 }
 
-func (uc *HandlePluggyWebhookUseCase) handleTransactionsCreated(ctx context.Context, event *pluggy.WebhookEvent) error {
+func (uc *HandlePluggyWebhookUseCase) handleTransactions(ctx context.Context, event *pluggy.WebhookEvent) error {
 	if uc.storageRepo == nil {
 		uc.logger.Warn("Storage repository unavailable; skipping webhook transaction persistence")
 		return nil
@@ -95,10 +96,19 @@ func (uc *HandlePluggyWebhookUseCase) handleTransactionsCreated(ctx context.Cont
 		}
 	}
 
-	// 2. Fetch new transactions using the cursor link provided by Pluggy
+	if conn.IsOver() { // another account of the same bank login is still connected
+		return nil
+	}
+
+	// 2. Fetch the transactions by ID, or using the cursor link provided by Pluggy
 	link := event.GetTransactionsLink()
 	var txs []domain.BankTransaction
-	if link != "" {
+	if event.Event == "transactions/updated" {
+		txs, err = uc.pluggyClient.FetchTransactionsByID(ctx, event.AccountID, event.TransactionIDs)
+		if err != nil {
+			return fmt.Errorf("failed to fetch updated transactions of account %s: %w", event.AccountID, err)
+		}
+	} else if link != "" {
 		txs, err = uc.pluggyClient.FetchAllTransactionsFromLink(ctx, link)
 		if err != nil {
 			return fmt.Errorf("failed to fetch transactions from link %s: %w", link, err)
@@ -132,12 +142,20 @@ func (uc *HandlePluggyWebhookUseCase) handleTransactionsCreated(ctx context.Cont
 
 	uc.logger.Infof("Webhook ingestion: %d transaction(s) posted to Midaz, %d held awaiting reconciliation", syncedCount, heldCount)
 
-	// 4. Update sync checkpoint
+	// 4. Update sync checkpoint, without moving the date the worker resumes from
+	var lastBookingDate time.Time
+	if previous, err := uc.storageRepo.GetCheckpoint(ctx, conn.ID); err != nil {
+		uc.logger.Errorf("Failed to read sync checkpoint for connection %s: %v", conn.ID, err)
+		return nil
+	} else if previous != nil {
+		lastBookingDate = previous.LastBookingDate
+	}
 	if err := uc.storageRepo.SaveCheckpoint(ctx, &domain.SyncCheckpoint{
-		ConnectionID:  conn.ID,
-		Status:        "SUCCESS",
-		RecordsSynced: syncedCount + heldCount,
-		LastSyncedAt:  time.Now().UTC(),
+		ConnectionID:    conn.ID,
+		LastBookingDate: lastBookingDate,
+		Status:          "SUCCESS",
+		RecordsSynced:   syncedCount + heldCount,
+		LastSyncedAt:    time.Now().UTC(),
 	}); err != nil {
 		uc.logger.Errorf("Failed to save sync checkpoint for connection %s: %v", conn.ID, err)
 	}

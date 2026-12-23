@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -241,11 +242,12 @@ func (c *PluggyClient) DeleteItem(ctx context.Context, itemID string) error {
 	}
 	defer resp.Body.Close()
 
-	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusNoContent {
+	switch resp.StatusCode {
+	case http.StatusOK, http.StatusNoContent, http.StatusNotFound: // 404: already deleted
+		return nil
+	default:
 		return fmt.Errorf("pluggy delete item failed: status %d", resp.StatusCode)
 	}
-
-	return nil
 }
 
 // ListAccounts retrieves bank accounts linked to a connection (Item ID).
@@ -369,6 +371,7 @@ type RawPluggyTransaction struct {
 	Amount      float64        `json:"amount"`
 	Type        string         `json:"type"` // "DEBIT" or "CREDIT"
 	Date        string         `json:"date"`
+	Status      string         `json:"status"` // PENDING until the bank settles it, then POSTED
 	Currency    string         `json:"currencyCode"`
 	PaymentData RawPaymentData `json:"paymentData"`
 	Operation   string         `json:"operationType"` // PIX, TED, BOLETO, CARTAO...
@@ -448,6 +451,23 @@ func (c *PluggyClient) FetchTransactions(ctx context.Context, accountID string, 
 		TotalPages:   1,
 		TotalRecords: len(txs),
 	}, nil
+}
+
+// idsPerRequest keeps the URL of FetchTransactionsByID short. Pluggy accepts up to 500.
+const idsPerRequest = 100
+
+// FetchTransactionsByID retrieves the given transactions of an account, as they are now.
+func (c *PluggyClient) FetchTransactionsByID(ctx context.Context, accountID string, ids []string) ([]domain.BankTransaction, error) {
+	var txs []domain.BankTransaction
+	for chunk := range slices.Chunk(ids, idsPerRequest) {
+		query := url.Values{"accountId": {accountID}, "ids": {strings.Join(chunk, ",")}}
+		found, err := c.FetchAllTransactionsFromLink(ctx, "?"+query.Encode())
+		if err != nil {
+			return nil, err
+		}
+		txs = append(txs, found...)
+	}
+	return txs, nil
 }
 
 // FetchTransactionsFromLink fetches transactions from a relative or absolute URL (such as createdTransactionsLink).
@@ -604,6 +624,7 @@ func mapRawTransaction(raw RawPluggyTransaction, defaultAccountID string) (domai
 		Currency:         raw.Currency,
 		TransactionDate:  dt,
 		BookingDateTime:  dt,
+		Pending:          raw.Status == "PENDING",
 	}, nil
 }
 

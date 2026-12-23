@@ -34,6 +34,24 @@ type BankConnection struct {
 	OpeningBalance *decimal.Decimal `json:"openingBalance,omitempty"`
 }
 
+// Statuses of a connection that is over. Both can be connected again, see ReopenConnection.
+const (
+	// ConnectionDisconnected: the bank or the provider ended it.
+	ConnectionDisconnected = "DISCONNECTED"
+	// ConnectionClosed: the merchant disconnected it. Provider events do not change it anymore.
+	ConnectionClosed = "CLOSED"
+)
+
+// IsOver tells whether the connection was ended, by the merchant or by the bank.
+func (c *BankConnection) IsOver() bool {
+	return ConnectionIsOver(c.Status)
+}
+
+// ConnectionIsOver is BankConnection.IsOver for a status alone.
+func ConnectionIsOver(status string) bool {
+	return status == ConnectionClosed || status == ConnectionDisconnected
+}
+
 // SyncCheckpoint records the incremental cursor for continuous bank sync.
 type SyncCheckpoint struct {
 	ID              string    `json:"id"`
@@ -108,6 +126,13 @@ type StorageRepository interface {
 	ListActiveConnections(ctx context.Context) ([]BankConnection, error)
 	UpdateConnectionTokens(ctx context.Context, id, accessToken, refreshToken string, expiresAt time.Time) error
 	UpdateConnectionStatus(ctx context.Context, id, status string) error
+	// ListOverConnections returns the connections of a company that ended, see BankConnection.IsOver.
+	ListOverConnections(ctx context.Context, companyID string) ([]BankConnection, error)
+	// IsConsentShared tells whether a connection that is not over, other than connectionID, uses the consent.
+	IsConsentShared(ctx context.Context, consentID, connectionID string) (bool, error)
+	// ReopenConnection stores the new bank account ID, consent, status and opening of an ended connection.
+	// repeated are the IDs the provider gave now to lines ingested before: they count as processed.
+	ReopenConnection(ctx context.Context, conn *BankConnection, repeated []string) error
 
 	// Checkpoint operations
 	GetCheckpoint(ctx context.Context, connectionID string) (*SyncCheckpoint, error)
@@ -116,6 +141,9 @@ type StorageRepository interface {
 	// Idempotency operations
 	IsTransactionProcessed(ctx context.Context, bankTxID string) (bool, error)
 	RecordProcessedTransaction(ctx context.Context, tx *ProcessedTransaction) error
+	// ListIngestedLines returns every line of the bank ingested by a connection, without the opening
+	// balance and the payload.
+	ListIngestedLines(ctx context.Context, connectionID string) ([]ProcessedTransaction, error)
 }
 
 // MidazAccount is the subset of a Midaz ledger account used by the plugin.

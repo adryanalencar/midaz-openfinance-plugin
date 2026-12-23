@@ -113,6 +113,8 @@ func (w *SyncWorker) syncConnection(ctx context.Context, conn domain.BankConnect
 		// Lookback window: rewind by configured hours to catch delayed postings
 		lookback := time.Duration(w.cfg.LookbackWindowHours) * time.Hour
 		fromDate = checkpoint.LastBookingDate.Add(-lookback)
+	} else if conn.OpeningAt != nil {
+		fromDate = *conn.OpeningAt
 	} else {
 		// Initial sync
 		fromDate = now.AddDate(0, -command.ImportMonths, 0)
@@ -133,7 +135,12 @@ func (w *SyncWorker) syncConnection(ctx context.Context, conn domain.BankConnect
 	if checkpoint != nil && checkpoint.LastBookingDate.After(fromDate) {
 		latestBookingDate = checkpoint.LastBookingDate // the lookback is for this cycle only
 	}
-	var firstFailure time.Time // booking date of the oldest line that could not be ingested
+	var firstMissing time.Time // booking date of the oldest line still to be ingested
+	missing := func(tx domain.BankTransaction) {
+		if firstMissing.IsZero() || tx.BookingDateTime.Before(firstMissing) {
+			firstMissing = tx.BookingDateTime
+		}
+	}
 	checkpointStatus := "SUCCESS"
 
 	for {
@@ -154,15 +161,16 @@ func (w *SyncWorker) syncConnection(ctx context.Context, conn domain.BankConnect
 			if ingestErr != nil {
 				w.logger.Errorf("Failed to ingest transaction %s: %v", tx.ID, ingestErr)
 				checkpointStatus = "FAILED"
-				if firstFailure.IsZero() || tx.BookingDateTime.Before(firstFailure) {
-					firstFailure = tx.BookingDateTime
-				}
+				missing(tx)
 			}
 			switch outcome {
 			case command.IngestPosted:
 				totalProcessed++
 			case command.IngestHeld:
 				totalHeld++
+			case command.IngestSkippedPending:
+				missing(tx)
+				continue
 			default:
 				continue
 			}
@@ -177,10 +185,11 @@ func (w *SyncWorker) syncConnection(ctx context.Context, conn domain.BankConnect
 		currentPage++
 	}
 
-	// A line the ledger refused, such as a debit above the balance, has to be asked for again: moving
-	// past it would lose it. The lines already ingested are skipped as duplicates.
-	if !firstFailure.IsZero() && firstFailure.Before(latestBookingDate) {
-		latestBookingDate = firstFailure
+	// A line the ledger refused, such as a debit above the balance, or that the bank has not settled yet
+	// has to be asked for again: moving past it would lose it. The lines already ingested are skipped as
+	// duplicates.
+	if !firstMissing.IsZero() && firstMissing.Before(latestBookingDate) {
+		latestBookingDate = firstMissing
 	}
 
 	// Update checkpoint
