@@ -14,6 +14,9 @@ const (
 	CreditDebitDebit  CreditDebitType = "DEBITO"
 )
 
+// OpeningBalancePrefix starts the ID of the line that brings what the account had before the import.
+const OpeningBalancePrefix = "opening-"
+
 // BankTransaction represents a normalized banking transaction received from any provider.
 type BankTransaction struct {
 	ID               string          `json:"id"`

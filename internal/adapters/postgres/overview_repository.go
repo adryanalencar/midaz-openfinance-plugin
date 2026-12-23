@@ -57,8 +57,8 @@ func (r *Repository) ListConnections(ctx context.Context, companyID string) ([]d
 	return items, rows.Err()
 }
 
-// ListStatement returns one page of ingested bank lines, newest first, and the total for the filter.
-func (r *Repository) ListStatement(ctx context.Context, filter domain.StatementFilter) ([]domain.StatementLine, int, error) {
+// ListStatement returns one page of ingested bank lines, newest first, and the totals of the filter.
+func (r *Repository) ListStatement(ctx context.Context, filter domain.StatementFilter) ([]domain.StatementLine, *domain.StatementTotals, error) {
 	limit := filter.Limit
 	if limit <= 0 {
 		limit = defaultStatementLimit
@@ -68,18 +68,41 @@ func (r *Repository) ListStatement(ctx context.Context, filter domain.StatementF
 
 	where := "TRUE"
 	args := []any{}
+	add := func(condition string, value any) {
+		args = append(args, value)
+		where += " AND " + fmt.Sprintf(condition, len(args))
+	}
 	if filter.ConnectionID != "" {
-		args = append(args, filter.ConnectionID)
-		where = "connection_id = $1"
+		add("connection_id = $%d", filter.ConnectionID)
 	}
 	if filter.CompanyID != "" {
 		args = append(args, filter.CompanyID)
 		where += " AND " + companyLines(len(args))
 	}
+	switch filter.Direction {
+	case domain.DirectionDebit:
+		add("credit_debit = $%d", string(domain.CreditDebitDebit))
+	case domain.DirectionCredit:
+		add("credit_debit <> $%d", string(domain.CreditDebitDebit))
+	}
+	if filter.Search != "" {
+		add("strpos(lower(transaction_payload->>'description'), lower($%d)) > 0", filter.Search)
+	}
+	if filter.From != nil {
+		add("COALESCE(booking_date, synced_at) >= $%d", *filter.From)
+	}
+	if filter.To != nil {
+		add("COALESCE(booking_date, synced_at) < $%d", filter.To.AddDate(0, 0, 1))
+	}
 
-	var total int
-	if err := r.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM processed_transactions WHERE `+where+`;`, args...).Scan(&total); err != nil {
-		return nil, 0, err
+	totals := &domain.StatementTotals{}
+	if err := r.db.QueryRowContext(ctx, fmt.Sprintf(`
+		SELECT COUNT(*),
+		       COALESCE(SUM(ABS(amount)) FILTER (WHERE credit_debit <> '%[1]s' AND NOT starts_with(bank_transaction_id, '%[2]s')), 0),
+		       COALESCE(SUM(ABS(amount)) FILTER (WHERE credit_debit = '%[1]s'), 0)
+		FROM processed_transactions WHERE `, domain.CreditDebitDebit, domain.OpeningBalancePrefix)+where, args...,
+	).Scan(&totals.Count, &totals.Credit, &totals.Debit); err != nil {
+		return nil, nil, err
 	}
 
 	args = append(args, limit, offset)
@@ -91,7 +114,7 @@ func (r *Repository) ListStatement(ctx context.Context, filter domain.StatementF
 
 	rows, err := r.db.QueryContext(ctx, query, args...)
 	if err != nil {
-		return nil, 0, err
+		return nil, nil, err
 	}
 	defer rows.Close()
 
@@ -100,11 +123,11 @@ func (r *Repository) ListStatement(ctx context.Context, filter domain.StatementF
 		var bank sql.NullString
 		tx, err := scanProcessedTransaction(rows, &bank)
 		if err != nil {
-			return nil, 0, err
+			return nil, nil, err
 		}
 		items = append(items, domain.StatementLine{ProcessedTransaction: *tx, BankName: bank.String})
 	}
-	return items, total, rows.Err()
+	return items, totals, rows.Err()
 }
 
 // GetSyncSummary counts what was ingested across the connections of a company, or all of them

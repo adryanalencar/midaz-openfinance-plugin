@@ -61,7 +61,7 @@ func (i *TransactionIngestor) PostOpeningBalance(ctx context.Context, conn *doma
 		return nil
 	}
 	_, err := i.post(ctx, conn, domain.BankTransaction{
-		ID:              "opening-" + conn.ID,
+		ID:              domain.OpeningBalancePrefix + conn.ID,
 		AccountID:       conn.BankAccountID,
 		Amount:          *conn.OpeningBalance,
 		CreditDebitType: domain.CreditDebitCredit,

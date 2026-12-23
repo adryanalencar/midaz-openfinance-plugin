@@ -3,6 +3,8 @@ package domain
 import (
 	"context"
 	"time"
+
+	"github.com/shopspring/decimal"
 )
 
 // ConnectionOverview is the read model of a bank connection. Tokens are never loaded into it.
@@ -25,8 +27,20 @@ type ConnectionOverview struct {
 type StatementFilter struct {
 	CompanyID    string // Optional: only connections of this company
 	ConnectionID string
+	Direction    string     // CREDIT or DEBIT, empty for both
+	Search       string     // part of the description, whatever the case
+	From         *time.Time // first booking day, UTC
+	To           *time.Time // last booking day, included
 	Limit        int
 	Offset       int
+}
+
+// StatementTotals covers every line of the filter, not only the page. The opening balance is counted
+// but left out of the amounts: it is what the account had, not money that came in.
+type StatementTotals struct {
+	Count  int
+	Credit decimal.Decimal
+	Debit  decimal.Decimal
 }
 
 // StatementLine is an ingested bank line plus the bank it came from.
@@ -47,8 +61,8 @@ type SyncSummary struct {
 // An empty companyID covers every company.
 type OverviewRepository interface {
 	ListConnections(ctx context.Context, companyID string) ([]ConnectionOverview, error)
-	// ListStatement returns one page of bank lines, newest first, and the total matching the filter.
-	ListStatement(ctx context.Context, filter StatementFilter) ([]StatementLine, int, error)
+	// ListStatement returns one page of bank lines, newest first, and the totals of the filter.
+	ListStatement(ctx context.Context, filter StatementFilter) ([]StatementLine, *StatementTotals, error)
 	GetSyncSummary(ctx context.Context, companyID string) (*SyncSummary, error)
 }
 

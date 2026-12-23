@@ -494,7 +494,7 @@ Read-only routes behind the plugin screens. All answer `{"items": [...], "count"
 | :--- | :--- | :--- |
 | `GET` | `/v1/accounts` | Connected bank accounts, whatever their status. `balance`, `number` and `branchCode` come live from Pluggy and are omitted when it does not answer. |
 | `GET` | `/v1/consents` | Authorizations given at the banks, one per consent (it may cover several accounts). `expiresAt` and `permissions` come live from Pluggy. |
-| `GET` | `/v1/transactions?connectionId=&limit=&offset=` | Ingested bank lines, newest first (`limit` 100 by default, 500 at most). Also returns `total`. `type` is `CREDIT` or `DEBIT` and `amount` is always positive. |
+| `GET` | `/v1/transactions?connectionId=&type=&from=&to=&q=&limit=&offset=` | Ingested bank lines, newest first (`limit` 100 by default, 500 at most). `from` and `to` are booking days, `q` is part of the description. Also returns `total`, `credit` and `debit` of the whole filter; the amounts leave the opening balance out. `type` is `CREDIT` or `DEBIT` and `amount` is always positive. |
 
 Like the other user-facing `/v1` routes, they have no authentication of their own.
 
