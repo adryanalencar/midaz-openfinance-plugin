@@ -143,12 +143,13 @@ func (r *Repository) FindConnectionByAccountID(ctx context.Context, accountID st
 	return &conn, nil
 }
 
-// UpdateConnectionStatus updates the operational status of a bank connection.
+// UpdateConnectionStatus updates the status of the connections matching a connection ID, a bank account
+// ID or a consent ID. Pluggy events carry the item ID, stored as consent, which may cover several accounts.
 func (r *Repository) UpdateConnectionStatus(ctx context.Context, id, status string) error {
 	query := `
 		UPDATE bank_connections
 		SET status = $1, updated_at = $2
-		WHERE id = $3 OR bank_account_id = $3;
+		WHERE id = $3 OR bank_account_id = $3 OR consent_id = $3;
 	`
 	_, err := r.db.ExecContext(ctx, query, status, time.Now().UTC(), id)
 	return err

@@ -238,7 +238,7 @@ func (uc *CreatePluggyConnectionUseCase) Execute(ctx context.Context, cmd *Creat
 		ReconciliationEnabled:            cmd.ReconciliationEnabled,
 		ReconciliationReceivablesAccount: domain.NormalizeAccountAlias(cmd.ReconciliationReceivablesAccount),
 		ConsentID:                        cmd.ItemID,
-		Status:                           string(item.Status),
+		Status:                           connectionStatus(item.Status),
 		CreatedAt:                        now,
 		UpdatedAt:                        now,
 	}
@@ -468,6 +468,17 @@ func (uc *CreatePluggyConnectionUseCase) accountType() string {
 		return strings.TrimSpace(uc.cfg.MidazAccountType)
 	}
 	return DefaultMidazAccountType
+}
+
+// connectionStatus translates the Pluggy item status. An item that is synced or syncing is ACTIVE, the
+// only status the sync worker picks up. The others are kept until an item/updated webhook clears them.
+func connectionStatus(s pluggy.ItemStatus) string {
+	switch s {
+	case pluggy.ItemStatusUpdated, pluggy.ItemStatusUpdating:
+		return "ACTIVE"
+	default:
+		return string(s)
+	}
 }
 
 func subAccountName(bankName string, acc *domain.BankAccount) string {

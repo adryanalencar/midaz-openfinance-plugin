@@ -163,7 +163,7 @@ func TestPluggyClient_FullLifecycle(t *testing.T) {
 	page, err := client.FetchTransactions(context.Background(), "acc-nubank-01", time.Time{}, time.Time{}, 1, 100)
 	assert.NoError(t, err)
 	assert.NotNil(t, page)
-	assert.Len(t, page.Transactions, 1)
+	assert.Len(t, page.Transactions, 2) // both cursor pages
 	assert.Equal(t, "tx-page1-01", page.Transactions[0].ID)
 	assert.Equal(t, domain.CreditDebitCredit, page.Transactions[0].CreditDebitType)
 	assert.Equal(t, "100.50", page.Transactions[0].Amount.StringFixed(2))

@@ -129,3 +129,17 @@ func TestRecordProcessedTransaction(t *testing.T) {
 	assert.NoError(t, err)
 	assert.NoError(t, mock.ExpectationsWereMet())
 }
+
+// TestUpdateConnectionStatusMatchesConsent: Pluggy item events only carry the item ID, stored as consent_id.
+func TestUpdateConnectionStatusMatchesConsent(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	defer db.Close()
+
+	mock.ExpectExec(`UPDATE bank_connections SET status = \$1, updated_at = \$2 WHERE .*consent_id = \$3`).
+		WithArgs("ACTIVE", sqlmock.AnyArg(), "item-1").
+		WillReturnResult(sqlmock.NewResult(0, 2))
+
+	require.NoError(t, NewPostgresRepository(db).UpdateConnectionStatus(context.Background(), "item-1", "ACTIVE"))
+	assert.NoError(t, mock.ExpectationsWereMet())
+}

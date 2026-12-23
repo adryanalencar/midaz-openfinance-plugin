@@ -267,6 +267,7 @@ The plugin manages its own PostgreSQL schema independently using `golang-migrate
    - `000003_add_clearing_account_alias`: Per-connection clearing alias (dropped again by 000004).
    - `000004_external_brl_and_midaz_safe_aliases`: Drops the per-connection clearing alias (the counterpart is always `@external/BRL`) and rewrites legacy `/` aliases with `_`.
    - `000005_hold_transactions_for_reconciliation`: Persists `status`, payload and source of each bank line so credits can be held as `AWAITING_RECONCILIATION`, and drops the old `matcher_context_id` column.
+   - `000006_bank_name_and_active_status`: Widens `bank_compe` so it fits institution names, and turns Pluggy connections saved as `UPDATED`/`UPDATING` into `ACTIVE`, so the sync worker picks them up.
 
 ---
 

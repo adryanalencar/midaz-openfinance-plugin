@@ -389,7 +389,8 @@ type CursorPageResponse struct {
 	Next    *string                `json:"next"`
 }
 
-// FetchTransactions retrieves transactions using official Pluggy API v2 with date filters.
+// FetchTransactions retrieves every transaction of the period from the Pluggy API v2. Pluggy pages by
+// cursor, not by number, so all pages are followed here and returned as a single one.
 func (c *PluggyClient) FetchTransactions(ctx context.Context, accountID string, fromDate, toDate time.Time, page, pageSize int) (*domain.TransactionPage, error) {
 	if err := c.Authenticate(ctx); err != nil {
 		return nil, err
@@ -410,7 +411,34 @@ func (c *PluggyClient) FetchTransactions(ctx context.Context, accountID string, 
 	}
 	u.RawQuery = q.Encode()
 
-	return c.fetchTransactionsURL(ctx, accountID, u.String())
+	txs := []domain.BankTransaction{}
+	reqURL := u.String()
+	seen := map[string]bool{}
+	for {
+		if seen[reqURL] {
+			return nil, fmt.Errorf("pluggy: transactions cursor of account %s repeats", accountID)
+		}
+		seen[reqURL] = true
+
+		pageTxs, next, err := c.fetchTransactionsURL(ctx, accountID, reqURL)
+		if err != nil {
+			return nil, err
+		}
+		txs = append(txs, pageTxs...)
+		if next == "" {
+			break
+		}
+		if reqURL, err = c.transactionsLinkURL(next); err != nil {
+			return nil, err
+		}
+	}
+
+	return &domain.TransactionPage{
+		Transactions: txs,
+		CurrentPage:  1,
+		TotalPages:   1,
+		TotalRecords: len(txs),
+	}, nil
 }
 
 // FetchTransactionsFromLink fetches transactions from a relative or absolute URL (such as createdTransactionsLink).
@@ -419,18 +447,8 @@ func (c *PluggyClient) FetchTransactionsFromLink(ctx context.Context, link strin
 		return nil, nil, err
 	}
 
-	var fetchURL string
-	if strings.HasPrefix(link, "http://") || strings.HasPrefix(link, "https://") {
-		fetchURL = link
-	} else if strings.HasPrefix(link, "/") {
-		fetchURL = fmt.Sprintf("%s%s", c.cfg.PluggyBaseURL, link)
-	} else {
-		fetchURL = fmt.Sprintf("%s/v2/transactions%s", c.cfg.PluggyBaseURL, link)
-	}
-
-	// The link comes from the webhook payload: never send the API key anywhere
-	// other than the configured Pluggy API host.
-	if err := c.ensurePluggyURL(fetchURL); err != nil {
+	fetchURL, err := c.transactionsLinkURL(link)
+	if err != nil {
 		return nil, nil, err
 	}
 
@@ -489,43 +507,55 @@ func (c *PluggyClient) FetchAllTransactionsFromLink(ctx context.Context, link st
 	return allTxs, nil
 }
 
-func (c *PluggyClient) fetchTransactionsURL(ctx context.Context, accountID, reqURL string) (*domain.TransactionPage, error) {
+func (c *PluggyClient) fetchTransactionsURL(ctx context.Context, accountID, reqURL string) ([]domain.BankTransaction, string, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, reqURL, nil)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	req.Header.Set("X-API-KEY", c.currentAPIKey())
 
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("pluggy v2 transactions fetch failed: status %d", resp.StatusCode)
+		return nil, "", fmt.Errorf("pluggy v2 transactions fetch failed: status %d", resp.StatusCode)
 	}
 
 	var pageResp CursorPageResponse
 	if err := json.NewDecoder(resp.Body).Decode(&pageResp); err != nil {
-		return nil, err
+		return nil, "", err
 	}
 
 	txs := make([]domain.BankTransaction, 0, len(pageResp.Results))
 	for _, raw := range pageResp.Results {
 		tx, err := mapRawTransaction(raw, accountID)
 		if err != nil {
-			return nil, err
+			return nil, "", err
 		}
 		txs = append(txs, tx)
 	}
 
-	return &domain.TransactionPage{
-		Transactions: txs,
-		CurrentPage:  1,
-		TotalPages:   1,
-		TotalRecords: len(txs),
-	}, nil
+	next := ""
+	if pageResp.Next != nil {
+		next = *pageResp.Next
+	}
+	return txs, next, nil
+}
+
+// transactionsLinkURL resolves a transactions link or page cursor, which may be absolute, a path or
+// only a query string. It comes from a payload: never send the API key anywhere other than the
+// configured Pluggy API host.
+func (c *PluggyClient) transactionsLinkURL(link string) (string, error) {
+	resolved := fmt.Sprintf("%s/v2/transactions%s", c.cfg.PluggyBaseURL, link)
+	if strings.HasPrefix(link, "http://") || strings.HasPrefix(link, "https://") {
+		resolved = link
+	} else if strings.HasPrefix(link, "/") {
+		resolved = c.cfg.PluggyBaseURL + link
+	}
+	return resolved, c.ensurePluggyURL(resolved)
 }
 
 func mapRawTransaction(raw RawPluggyTransaction, defaultAccountID string) (domain.BankTransaction, error) {

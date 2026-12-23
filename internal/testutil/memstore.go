@@ -78,9 +78,11 @@ func (s *MemStore) UpdateConnectionTokens(context.Context, string, string, strin
 func (s *MemStore) UpdateConnectionStatus(_ context.Context, id, status string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if c, ok := s.Connections[id]; ok {
-		c.Status = status
-		s.Connections[id] = c
+	for key, c := range s.Connections {
+		if c.ID == id || c.BankAccountID == id || c.ConsentID == id {
+			c.Status = status
+			s.Connections[key] = c
+		}
 	}
 	return nil
 }
