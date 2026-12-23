@@ -187,6 +187,9 @@ the receivables plugin and in the Arcv reconciler; required at startup, min 32 c
 | `POST` | `/v1/internal/transactions/{bankTransactionId}/post` | Post a held line. Body `{"sourceAccountAlias": "@merchant_receivables"}`; omit it to use `@external/BRL` |
 | `POST` | `/v1/internal/transactions/mark-processed` | Record that a held line was posted elsewhere. Body `{"bankTransactionId", "midazTransactionCode", "status"?}` |
 
+Each held line carries `transaction.payerDocument`, the CNPJ of who sent the money, when the bank
+informs it. The reconciler uses it to recognise the acquirer. CPFs are never stored in this field.
+
 Posting is guarded by an atomic claim, so a line is never posted twice. A second `post`, or a
 `mark-processed` for a line this plugin already posted, answers `409`. A failed Midaz post
 returns the line to `AWAITING_RECONCILIATION`.

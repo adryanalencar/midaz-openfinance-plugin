@@ -294,15 +294,23 @@ func (c *PluggyClient) ListAccounts(ctx context.Context, connectionID string) ([
 
 // RawPluggyTransaction is the wire representation of a transaction in Pluggy API v2.
 type RawPluggyTransaction struct {
-	ID          string  `json:"id"`
-	Description string  `json:"description"`
-	Amount      float64 `json:"amount"`
-	Type        string  `json:"type"` // "DEBIT" or "CREDIT"
-	Date        string  `json:"date"`
-	Currency    string  `json:"currencyCode"`
-	PaymentData struct {
-		PaymentMethod string `json:"paymentMethod"`
-	} `json:"paymentData"`
+	ID          string         `json:"id"`
+	Description string         `json:"description"`
+	Amount      float64        `json:"amount"`
+	Type        string         `json:"type"` // "DEBIT" or "CREDIT"
+	Date        string         `json:"date"`
+	Currency    string         `json:"currencyCode"`
+	PaymentData RawPaymentData `json:"paymentData"`
+}
+
+// RawPaymentData identifies the parties of a transfer. Pluggy omits what the bank does not inform.
+type RawPaymentData struct {
+	PaymentMethod string `json:"paymentMethod"`
+	Payer         struct {
+		DocumentNumber struct {
+			Value string `json:"value"` // formatted CPF or CNPJ
+		} `json:"documentNumber"`
+	} `json:"payer"`
 }
 
 // CursorPageResponse is the wire structure of GET /v2/transactions.
@@ -467,12 +475,18 @@ func mapRawTransaction(raw RawPluggyTransaction, defaultAccountID string) (domai
 		}
 	}
 
+	payer := ""
+	if creditDebit == domain.CreditDebitCredit { // on a debit the payer is the account holder
+		payer = domain.CompanyDocument(raw.PaymentData.Payer.DocumentNumber.Value)
+	}
+
 	return domain.BankTransaction{
 		ID:              raw.ID,
 		AccountID:       defaultAccountID,
 		Amount:          amountDec,
 		CreditDebitType: creditDebit,
 		Description:     raw.Description,
+		PayerDocument:   payer,
 		PaymentType:     raw.PaymentData.PaymentMethod,
 		Currency:        raw.Currency,
 		TransactionDate: dt,

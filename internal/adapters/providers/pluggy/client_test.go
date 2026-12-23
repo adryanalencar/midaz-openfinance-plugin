@@ -89,9 +89,7 @@ func TestPluggyClient_FullLifecycle(t *testing.T) {
 							Type:        "CREDIT",
 							Date:        "2026-11-19T10:00:00Z",
 							Currency:    "BRL",
-							PaymentData: struct {
-								PaymentMethod string `json:"paymentMethod"`
-							}{PaymentMethod: "PIX"},
+							PaymentData: RawPaymentData{PaymentMethod: "PIX"},
 						},
 					},
 					Next: &nextCursor,

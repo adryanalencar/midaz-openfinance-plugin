@@ -21,6 +21,7 @@ type BankTransaction struct {
 	Amount           decimal.Decimal `json:"amount"`
 	CreditDebitType  CreditDebitType `json:"creditDebitType"`
 	Description      string          `json:"description"`
+	PayerDocument    string          `json:"payerDocument,omitempty"` // CNPJ of who sent a credit, see CompanyDocument
 	PaymentType      string          `json:"paymentType"`
 	Currency         string          `json:"currency"`
 	TransactionDate  time.Time       `json:"transactionDate"`
