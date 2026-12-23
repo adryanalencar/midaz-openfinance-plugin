@@ -6,6 +6,7 @@ import (
 
 	"github.com/LerianStudio/midaz-plugin-openfinance/internal/adapters/http/out/midaz"
 	"github.com/LerianStudio/midaz-plugin-openfinance/internal/adapters/providers/pluggy"
+	"github.com/LerianStudio/midaz-plugin-openfinance/internal/domain"
 	"github.com/LerianStudio/midaz-plugin-openfinance/internal/services/command"
 	"github.com/gofiber/fiber/v2"
 )
@@ -64,6 +65,9 @@ func (h *PluggyHandler) CreateConnectToken(c *fiber.Ctx) error {
 			req.Options = &pluggy.ConnectTokenOptions{}
 		}
 		req.Options.ClientUserID = company
+		// A second item for the same bank login would bring every line again under new IDs, and they
+		// would be posted twice.
+		req.Options.AvoidDuplicates = true
 		req.Options.WebhookURL = ""
 	}
 
@@ -75,6 +79,50 @@ func (h *PluggyHandler) CreateConnectToken(c *fiber.Ctx) error {
 	}
 
 	return c.Status(fiber.StatusOK).JSON(resp)
+}
+
+// RenewConnection opens the bank login of an existing connection again: it answers the token and the
+// item the Connect Widget needs to update it, instead of creating a new one.
+func (h *PluggyHandler) RenewConnection(c *fiber.Ctx) error {
+	conn, err := h.ownConnection(c)
+	if err != nil {
+		return itemError(c, err)
+	}
+
+	resp, err := h.pluggyClient.CreateConnectToken(c.Context(), &pluggy.ConnectTokenRequest{
+		ItemID:  conn.ConsentID,
+		Options: &pluggy.ConnectTokenOptions{ClientUserID: conn.CompanyID},
+	})
+	if err != nil {
+		return itemError(c, err)
+	}
+
+	return c.Status(fiber.StatusOK).JSON(fiber.Map{"accessToken": resp.AccessToken, "itemId": conn.ConsentID})
+}
+
+// RefreshConnection reads the status of the bank login at Pluggy and stores it, so that a renewed
+// connection goes back to syncing without waiting for the webhook.
+func (h *PluggyHandler) RefreshConnection(c *fiber.Ctx) error {
+	conn, err := h.ownConnection(c)
+	if err != nil {
+		return itemError(c, err)
+	}
+
+	status, err := h.createConnectionCmd.RefreshStatus(c.Context(), conn)
+	if err != nil {
+		return itemError(c, err)
+	}
+
+	return c.Status(fiber.StatusOK).JSON(fiber.Map{"status": status})
+}
+
+// ownConnection loads the Pluggy connection in :connectionId. The one of another company does not exist
+// for the caller.
+func (h *PluggyHandler) ownConnection(c *fiber.Ctx) (*domain.BankConnection, error) {
+	if h.pluggyClient == nil || h.createConnectionCmd == nil {
+		return nil, errors.New("pluggy is not configured")
+	}
+	return h.createConnectionCmd.FindConnection(c.Context(), callerCompany(c), c.Params("connectionId"))
 }
 
 // ListItemAccounts lists the bank accounts of a Pluggy item, so the user picks the exact one to connect.
@@ -134,7 +182,7 @@ func itemError(c *fiber.Ctx, err error) error {
 		return c.Status(fiber.StatusNotFound).JSON(fiber.Map{"error": err.Error()})
 	}
 	return c.Status(fiber.StatusBadGateway).JSON(fiber.Map{
-		"error": "failed to retrieve item from Pluggy: " + err.Error(),
+		"error": "Pluggy request failed: " + err.Error(),
 	})
 }
 

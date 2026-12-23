@@ -27,6 +27,12 @@ const ConnectionAssetCode = "BRL"
 // DefaultMidazAccountType is used when MIDAZ_ACCOUNT_TYPE is not configured.
 const DefaultMidazAccountType = "deposit"
 
+// Bank account data kept in the metadata of the subaccount.
+const (
+	metadataBankAccountNumber = "bank_account_number"
+	metadataBankBranch        = "bank_branch"
+)
+
 // NewMotherAccountInput describes a mother account (the client's CNPJ account) to be created on connect.
 type NewMotherAccountInput struct {
 	Name     string `json:"name"`
@@ -221,10 +227,10 @@ func (uc *CreatePluggyConnectionUseCase) Execute(ctx context.Context, cmd *Creat
 		metadata[midaz.MetadataCompanyID] = cmd.CompanyID
 	}
 	if bankAccount.Number != "" {
-		metadata["bank_account_number"] = bankAccount.Number
+		metadata[metadataBankAccountNumber] = bankAccount.Number
 	}
 	if bankAccount.BranchCode != "" {
-		metadata["bank_branch"] = bankAccount.BranchCode
+		metadata[metadataBankBranch] = bankAccount.BranchCode
 	}
 
 	parentID := mother.ID
@@ -282,6 +288,34 @@ func (uc *CreatePluggyConnectionUseCase) Execute(ctx context.Context, cmd *Creat
 		MotherAccountCreated: motherCreated,
 		SubAccount:           subAccount,
 	}, nil
+}
+
+// FindConnection returns a stored connection, or ErrNotFound when it is not the company's.
+func (uc *CreatePluggyConnectionUseCase) FindConnection(ctx context.Context, companyID, connectionID string) (*domain.BankConnection, error) {
+	if uc.storageRepo == nil {
+		return nil, errors.New("storage is not configured")
+	}
+	conn, err := uc.storageRepo.FindConnectionByID(ctx, connectionID)
+	if err != nil {
+		return nil, fmt.Errorf("failed to look up connection %s: %w", connectionID, err)
+	}
+	if conn == nil || conn.ConsentID == "" || (companyID != "" && conn.CompanyID != companyID) {
+		return nil, fmt.Errorf("%w: connection %s", ErrNotFound, connectionID)
+	}
+	return conn, nil
+}
+
+// RefreshStatus stores the current status of the Pluggy item in every connection that uses it.
+func (uc *CreatePluggyConnectionUseCase) RefreshStatus(ctx context.Context, conn *domain.BankConnection) (string, error) {
+	item, err := uc.pluggyClient.GetItem(ctx, conn.ConsentID)
+	if err != nil {
+		return "", err
+	}
+	status := connectionStatus(item.Status)
+	if err := uc.storageRepo.UpdateConnectionStatus(ctx, conn.ConsentID, status); err != nil {
+		return "", fmt.Errorf("failed to update connection %s: %w", conn.ID, err)
+	}
+	return status, nil
 }
 
 func (uc *CreatePluggyConnectionUseCase) validate(cmd *CreatePluggyConnectionCommand) error {
@@ -498,12 +532,19 @@ func (uc *CreatePluggyConnectionUseCase) resolveSubAccountAlias(
 		if err != nil {
 			return "", fmt.Errorf("%w: cannot build subaccount alias %q: %v", ErrInvalidInput, c, err)
 		}
-		taken, err := uc.aliasTaken(ctx, alias)
-		if err != nil {
-			return "", err
-		}
-		if !taken {
+		existing, err := uc.midazClient.GetAccountByAlias(ctx, alias)
+		if errors.Is(err, midaz.ErrAccountNotFound) {
 			return alias, nil
+		}
+		if err != nil {
+			return "", fmt.Errorf("failed to check alias %s in Midaz: %w", alias, err)
+		}
+		// The provider gives new IDs to the account and to its lines when the bank is connected again, so
+		// only the account number tells it is the same one. Its lines would be posted twice.
+		if bankAccount.Number != "" &&
+			metadataString(existing.Metadata, metadataBankAccountNumber) == bankAccount.Number &&
+			metadataString(existing.Metadata, metadataBankBranch) == bankAccount.BranchCode {
+			return "", fmt.Errorf("%w: bank account is already connected as %s", ErrConflict, alias)
 		}
 	}
 
