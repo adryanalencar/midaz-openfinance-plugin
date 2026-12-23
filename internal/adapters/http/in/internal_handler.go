@@ -15,12 +15,11 @@ import (
 type InternalHandler struct {
 	storage  command.HeldStorage
 	resolver *command.ResolveHeldTransactionUseCase
-	token    string
 }
 
 // NewInternalHandler builds the handler. storage may be nil when the database is unavailable.
-func NewInternalHandler(storage command.HeldStorage, resolver *command.ResolveHeldTransactionUseCase, internalAPIToken string) *InternalHandler {
-	return &InternalHandler{storage: storage, resolver: resolver, token: internalAPIToken}
+func NewInternalHandler(storage command.HeldStorage, resolver *command.ResolveHeldTransactionUseCase) *InternalHandler {
+	return &InternalHandler{storage: storage, resolver: resolver}
 }
 
 func (h *InternalHandler) unavailable(c *fiber.Ctx) error {
@@ -40,6 +39,7 @@ func (h *InternalHandler) ListAwaitingReconciliation(c *fiber.Ctx) error {
 	offset, _ := strconv.Atoi(c.Query("offset"))
 
 	items, err := h.storage.ListAwaitingReconciliation(c.Context(), domain.HeldTransactionFilter{
+		CompanyID:    callerCompany(c),
 		ConnectionID: strings.TrimSpace(c.Query("connectionId")),
 		Limit:        limit,
 		Offset:       offset,
@@ -58,6 +58,7 @@ func (h *InternalHandler) ListAwaitingReconciliation(c *fiber.Ctx) error {
 // are deliberately left out.
 type connectionView struct {
 	ID                               string `json:"id"`
+	CompanyID                        string `json:"companyId,omitempty"`
 	BankCompe                        string `json:"bankCompe"`
 	Status                           string `json:"status"`
 	MidazAccountAlias                string `json:"midazAccountAlias"`
@@ -83,6 +84,7 @@ func (h *InternalHandler) GetConnection(c *fiber.Ctx) error {
 
 	return c.Status(fiber.StatusOK).JSON(connectionView{
 		ID:                               conn.ID,
+		CompanyID:                        conn.CompanyID,
 		BankCompe:                        conn.BankCompe,
 		Status:                           conn.Status,
 		MidazAccountAlias:                conn.MidazAccountAlias,

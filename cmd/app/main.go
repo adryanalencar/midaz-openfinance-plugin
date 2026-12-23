@@ -112,9 +112,9 @@ func main() {
 	if heldStorage != nil {
 		resolveHeldCmd = command.NewResolveHeldTransactionUseCase(heldStorage, midazClient)
 	}
-	internalHandler := httpIn.NewInternalHandler(heldStorage, resolveHeldCmd, cfg.InternalAPIToken)
+	internalHandler := httpIn.NewInternalHandler(heldStorage, resolveHeldCmd)
 	motherAccountHandler := httpIn.NewMotherAccountHandler(midazClient)
-	router := httpIn.NewRouter(manifestHandler, syncHandler, webhookHandler, pluggyHandler, internalHandler)
+	router := httpIn.NewRouter(manifestHandler, syncHandler, webhookHandler, pluggyHandler, internalHandler, cfg.InternalAPIToken, cfg.GatewayAPIToken)
 	motherAccountHandler.Register(router)
 	httpIn.NewOverviewHandler(overviewQuery).Register(router)
 

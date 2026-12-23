@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 
 	"github.com/LerianStudio/midaz-plugin-openfinance/internal/domain"
@@ -19,6 +20,8 @@ const (
 	MetadataRole     = "arcv_role"
 	MetadataDocument = "document"
 	MetadataSource   = "source"
+	// MetadataCompanyID holds the company (Arcv gateway id) that owns the account.
+	MetadataCompanyID = "arcv_company_id"
 
 	RoleMotherAccount      = "mother_account"
 	RoleOpenFinanceAccount = "openfinance_subaccount"
@@ -70,9 +73,14 @@ func (c *Client) GetAccountByID(ctx context.Context, id string) (*domain.MidazAc
 	return c.getAccount(ctx, "get account by id", c.accountsURL()+"/"+url.PathEscape(id))
 }
 
-// GetAccountByAlias returns the account or ErrAccountNotFound.
+// GetAccountByAlias returns the account or ErrAccountNotFound. Midaz omits the metadata when reading
+// by alias, so the account is read again by id.
 func (c *Client) GetAccountByAlias(ctx context.Context, alias string) (*domain.MidazAccount, error) {
-	return c.getAccount(ctx, "get account by alias", c.accountsURL()+"/alias/"+url.PathEscape(alias))
+	acc, err := c.getAccount(ctx, "get account by alias", c.accountsURL()+"/alias/"+url.PathEscape(alias))
+	if err != nil {
+		return nil, err
+	}
+	return c.GetAccountByID(ctx, acc.ID)
 }
 
 func (c *Client) getAccount(ctx context.Context, op, reqURL string) (*domain.MidazAccount, error) {
@@ -102,13 +110,43 @@ func (c *Client) getAccount(ctx context.Context, op, reqURL string) (*domain.Mid
 	return &acc, nil
 }
 
-// ListMotherAccounts returns the accounts the plugin marked as mother accounts (client CNPJ accounts).
-func (c *Client) ListMotherAccounts(ctx context.Context) ([]domain.MidazAccount, error) {
-	const op = "list mother accounts"
+// ListMotherAccounts returns the accounts the plugin marked as mother accounts (client CNPJ accounts),
+// of one company when companyID is given.
+func (c *Client) ListMotherAccounts(ctx context.Context, companyID string) ([]domain.MidazAccount, error) {
+	const pageSize = 100
+
+	// Midaz only honours one metadata filter per request, so the narrower one is sent and the role
+	// is always checked here.
+	key, value := MetadataRole, RoleMotherAccount
+	if companyID != "" {
+		key, value = MetadataCompanyID, companyID
+	}
+
+	mothers := []domain.MidazAccount{}
+	for page := 1; ; page++ {
+		items, err := c.listAccounts(ctx, key, value, page, pageSize)
+		if err != nil {
+			return nil, err
+		}
+		for _, acc := range items {
+			if acc.Metadata[MetadataRole] == RoleMotherAccount && acc.Metadata[key] == value {
+				mothers = append(mothers, acc)
+			}
+		}
+		if len(items) < pageSize {
+			return mothers, nil
+		}
+	}
+}
+
+// listAccounts returns one page of the accounts whose metadata has the given value.
+func (c *Client) listAccounts(ctx context.Context, metadataKey, value string, page, limit int) ([]domain.MidazAccount, error) {
+	const op = "list accounts"
 
 	q := url.Values{}
-	q.Set("limit", "100")
-	q.Set("metadata."+MetadataRole, RoleMotherAccount)
+	q.Set("limit", strconv.Itoa(limit))
+	q.Set("page", strconv.Itoa(page))
+	q.Set("metadata."+metadataKey, value)
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.accountsURL()+"?"+q.Encode(), nil)
 	if err != nil {
@@ -122,20 +160,20 @@ func (c *Client) ListMotherAccounts(ctx context.Context) ([]domain.MidazAccount,
 	}
 	defer resp.Body.Close()
 
+	if resp.StatusCode == http.StatusNotFound { // Midaz answers 404 when no account has the metadata
+		return nil, nil
+	}
 	if resp.StatusCode != http.StatusOK {
 		return nil, readAPIError(op, resp)
 	}
 
-	var page struct {
+	var body struct {
 		Items []domain.MidazAccount `json:"items"`
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&page); err != nil {
+	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
 		return nil, fmt.Errorf("midaz %s: decoding response: %w", op, err)
 	}
-	if page.Items == nil {
-		page.Items = []domain.MidazAccount{}
-	}
-	return page.Items, nil
+	return body.Items, nil
 }
 
 // CreateAccount creates an account in Midaz and returns it.

@@ -27,6 +27,7 @@ func TestSaveConnection(t *testing.T) {
 		BankAccountID:     "itau-acc-123",
 		MidazAccountAlias: "midaz_itau_acc",
 		Status:            "ACTIVE",
+		CompanyID:         "aaaaaaaa-0000-4000-8000-000000000001",
 	}
 
 	mock.ExpectExec("INSERT INTO bank_connections").
@@ -35,7 +36,7 @@ func TestSaveConnection(t *testing.T) {
 			conn.MotherAccountID, conn.MotherAccountAlias, conn.ReconciliationEnabled,
 			conn.ReconciliationReceivablesAccount,
 			conn.ConsentID, conn.AccessToken, conn.RefreshToken, conn.TokenExpiresAt, conn.Status,
-			sqlmock.AnyArg(), sqlmock.AnyArg(),
+			sqlmock.AnyArg(), sqlmock.AnyArg(), conn.CompanyID,
 		).
 		WillReturnResult(sqlmock.NewResult(1, 1))
 
@@ -56,11 +57,11 @@ func TestListActiveConnections(t *testing.T) {
 		"id", "provider", "bank_compe", "bank_account_id", "midaz_account_alias",
 		"mother_account_id", "mother_account_alias", "reconciliation_enabled",
 		"reconciliation_receivables_account",
-		"consent_id", "access_token", "refresh_token", "token_expires_at", "status", "created_at", "updated_at",
+		"consent_id", "access_token", "refresh_token", "token_expires_at", "status", "created_at", "updated_at", "company_id",
 	}).AddRow(
 		"conn-1", "openfinance", "341", "acc-100", "midaz_acc_1",
 		"", "", false, "",
-		"consent-1", "token-1", "refresh-1", time.Now(), "ACTIVE", time.Now(), time.Now(),
+		"consent-1", "token-1", "refresh-1", time.Now(), "ACTIVE", time.Now(), time.Now(), nil,
 	)
 
 	mock.ExpectQuery("SELECT (.+) FROM bank_connections WHERE status = 'ACTIVE'").

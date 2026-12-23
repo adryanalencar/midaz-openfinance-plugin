@@ -23,6 +23,9 @@ const (
 	testMotherAlias = "@merchant_alpha"
 )
 
+// testCompany created item-01 in the Pluggy server below.
+const testCompany = "aaaaaaaa-0000-4000-8000-000000000001"
+
 // fakeMidaz is an in-memory MidazAccountGateway.
 type fakeMidaz struct {
 	accounts  map[string]*domain.MidazAccount // by ID
@@ -55,10 +58,10 @@ func (f *fakeMidaz) GetAccountByAlias(_ context.Context, alias string) (*domain.
 	return nil, midaz.ErrAccountNotFound
 }
 
-func (f *fakeMidaz) ListMotherAccounts(_ context.Context) ([]domain.MidazAccount, error) {
+func (f *fakeMidaz) ListMotherAccounts(_ context.Context, companyID string) ([]domain.MidazAccount, error) {
 	out := []domain.MidazAccount{}
 	for _, a := range f.accounts {
-		if metadataString(a.Metadata, midaz.MetadataRole) == midaz.RoleMotherAccount {
+		if metadataString(a.Metadata, midaz.MetadataRole) == midaz.RoleMotherAccount && companyOwns(companyID, a) {
 			out = append(out, *a)
 		}
 	}
@@ -115,7 +118,7 @@ func newPluggyServer(t *testing.T) *httptest.Server {
 		case "/auth":
 			_, _ = w.Write([]byte(`{"apiKey": "pluggy-key"}`))
 		case "/items/item-01":
-			_, _ = w.Write([]byte(`{"id": "item-01", "status": "UPDATED", "connector": {"id": 201, "name": "Sicredi"}}`))
+			_, _ = w.Write([]byte(`{"id": "item-01", "status": "UPDATED", "clientUserId": "` + testCompany + `", "connector": {"id": 201, "name": "Sicredi"}}`))
 		case "/accounts":
 			_, _ = w.Write([]byte(`{"results": [
 				{"id": "acc-checking", "name": "Conta Corrente", "number": "12345-6", "agency": "0101", "type": "BANK"},

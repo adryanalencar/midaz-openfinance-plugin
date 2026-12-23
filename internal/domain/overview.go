@@ -23,6 +23,7 @@ type ConnectionOverview struct {
 
 // StatementFilter narrows the listing of ingested bank lines.
 type StatementFilter struct {
+	CompanyID    string // Optional: only connections of this company
 	ConnectionID string
 	Limit        int
 	Offset       int
@@ -43,11 +44,12 @@ type SyncSummary struct {
 }
 
 // OverviewRepository holds the read-only queries behind the plugin screens.
+// An empty companyID covers every company.
 type OverviewRepository interface {
-	ListConnections(ctx context.Context) ([]ConnectionOverview, error)
+	ListConnections(ctx context.Context, companyID string) ([]ConnectionOverview, error)
 	// ListStatement returns one page of bank lines, newest first, and the total matching the filter.
 	ListStatement(ctx context.Context, filter StatementFilter) ([]StatementLine, int, error)
-	GetSyncSummary(ctx context.Context) (*SyncSummary, error)
+	GetSyncSummary(ctx context.Context, companyID string) (*SyncSummary, error)
 }
 
 // BankConsent is the authorization the account holder gave at the bank.

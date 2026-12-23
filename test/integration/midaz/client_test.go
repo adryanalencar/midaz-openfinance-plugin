@@ -104,7 +104,7 @@ func TestClient_ListMotherAccountsFiltersByMetadata(t *testing.T) {
 		}
 	}
 
-	accs, err := c.ListMotherAccounts(ctx)
+	accs, err := c.ListMotherAccounts(ctx, "")
 	if err != nil {
 		t.Fatalf("ListMotherAccounts: %v", err)
 	}
@@ -137,4 +137,27 @@ func TestClient_PostHeldDepositFromReceivables(t *testing.T) {
 	}
 	l.AssertBalance(t, bank, "40", "0")
 	l.AssertBalance(t, recv, "60", "0")
+}
+
+// Ownership is checked on the metadata, which Midaz omits from GET /accounts/alias/{alias}.
+func TestClient_GetAccountByAliasBringsMetadata(t *testing.T) {
+	l := NewLedger(t)
+	c := newClient(l)
+	ctx := context.Background()
+
+	alias, company := uniq("@mother"), uuid.NewString()
+	if _, err := c.CreateAccount(ctx, &midazout.CreateAccountInput{
+		Name: "Mother", AssetCode: "BRL", Alias: &alias, Type: "deposit",
+		Metadata: map[string]any{midazout.MetadataCompanyID: company},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	acc, err := c.GetAccountByAlias(ctx, alias)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if acc.Metadata[midazout.MetadataCompanyID] != company {
+		t.Fatalf("company missing from metadata: %v", acc.Metadata)
+	}
 }

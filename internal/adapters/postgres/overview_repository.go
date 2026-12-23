@@ -13,8 +13,9 @@ const (
 	maxStatementLimit     = 500
 )
 
-// ListConnections returns every bank connection, whatever its status, without its credentials.
-func (r *Repository) ListConnections(ctx context.Context) ([]domain.ConnectionOverview, error) {
+// ListConnections returns the bank connections of a company (all of them without companyID), whatever
+// their status, without their credentials.
+func (r *Repository) ListConnections(ctx context.Context, companyID string) ([]domain.ConnectionOverview, error) {
 	// The checkpoint is created together with the connection as IDLE, and manual syncs do not touch
 	// it: only a SUCCESS checkpoint or an ingested line proves that a sync happened.
 	query := `
@@ -27,10 +28,11 @@ func (r *Repository) ListConnections(ctx context.Context) ([]domain.ConnectionOv
 		       )
 		FROM bank_connections c
 		LEFT JOIN sync_checkpoints cp ON cp.connection_id = c.id
+		WHERE $1::uuid IS NULL OR c.company_id = $1::uuid
 		ORDER BY c.created_at ASC, c.id ASC;
 	`
 
-	rows, err := r.db.QueryContext(ctx, query)
+	rows, err := r.db.QueryContext(ctx, query, nullIfEmpty(companyID))
 	if err != nil {
 		return nil, err
 	}
@@ -70,6 +72,10 @@ func (r *Repository) ListStatement(ctx context.Context, filter domain.StatementF
 		args = append(args, filter.ConnectionID)
 		where = "connection_id = $1"
 	}
+	if filter.CompanyID != "" {
+		args = append(args, filter.CompanyID)
+		where += " AND " + companyLines(len(args))
+	}
 
 	var total int
 	if err := r.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM processed_transactions WHERE `+where+`;`, args...).Scan(&total); err != nil {
@@ -101,21 +107,30 @@ func (r *Repository) ListStatement(ctx context.Context, filter domain.StatementF
 	return items, total, rows.Err()
 }
 
-// GetSyncSummary counts what was ingested across all connections.
-func (r *Repository) GetSyncSummary(ctx context.Context) (*domain.SyncSummary, error) {
+// GetSyncSummary counts what was ingested across the connections of a company, or all of them
+// without companyID.
+func (r *Repository) GetSyncSummary(ctx context.Context, companyID string) (*domain.SyncSummary, error) {
 	query := `
-		SELECT (SELECT COUNT(*) FROM bank_connections),
-		       (SELECT COUNT(*) FROM processed_transactions),
-		       (SELECT COUNT(*) FROM sync_checkpoints WHERE status = 'FAILED'),
+		WITH conns AS (
+		    SELECT id FROM bank_connections WHERE $1::uuid IS NULL OR company_id = $1::uuid
+		), checkpoints AS (
+		    SELECT status, last_synced_at FROM sync_checkpoints WHERE connection_id IN (SELECT id FROM conns)
+		), lines AS (
+		    SELECT COUNT(*) AS total, MAX(synced_at) AS last FROM processed_transactions
+		    WHERE connection_id IN (SELECT id FROM conns)
+		)
+		SELECT (SELECT COUNT(*) FROM conns),
+		       (SELECT total FROM lines),
+		       (SELECT COUNT(*) FROM checkpoints WHERE status = 'FAILED'),
 		       GREATEST(
-		           (SELECT MAX(last_synced_at) FROM sync_checkpoints WHERE status = 'SUCCESS'),
-		           (SELECT MAX(synced_at) FROM processed_transactions)
+		           (SELECT MAX(last_synced_at) FROM checkpoints WHERE status = 'SUCCESS'),
+		           (SELECT last FROM lines)
 		       );
 	`
 
 	var s domain.SyncSummary
 	var lastSync sql.NullTime
-	if err := r.db.QueryRowContext(ctx, query).Scan(&s.AccountsTracked, &s.TotalTransactions, &s.FailedConnections, &lastSync); err != nil {
+	if err := r.db.QueryRowContext(ctx, query, nullIfEmpty(companyID)).Scan(&s.AccountsTracked, &s.TotalTransactions, &s.FailedConnections, &lastSync); err != nil {
 		return nil, err
 	}
 	if lastSync.Valid {

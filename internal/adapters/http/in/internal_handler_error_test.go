@@ -28,8 +28,8 @@ func (failingStore) FindProcessedTransaction(context.Context, string) (*domain.P
 func TestInternalHandler_MarkProcessed_StorageFailure(t *testing.T) {
 	store := failingStore{testutil.NewMemStore()}
 	ledger := ledgerFunc(func(context.Context, domain.BankTransaction, string, ...string) error { return nil })
-	ih := NewInternalHandler(store, command.NewResolveHeldTransactionUseCase(store, ledger), "s3cret")
-	app := NewRouter(nil, nil, nil, nil, ih)
+	ih := NewInternalHandler(store, command.NewResolveHeldTransactionUseCase(store, ledger))
+	app := NewRouter(nil, nil, nil, nil, ih, "s3cret", testGatewayToken)
 
 	body, _ := json.Marshal(MarkProcessedRequest{BankTransactionID: "OFP-1", MidazTransactionCode: "TX-1"})
 	req := httptest.NewRequest(http.MethodPost, "/v1/internal/transactions/mark-processed", bytes.NewBuffer(body))

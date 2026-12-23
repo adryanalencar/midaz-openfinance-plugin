@@ -16,9 +16,11 @@ import (
 
 func overviewGet(t *testing.T, repo domain.OverviewRepository, path string) (int, string) {
 	t.Helper()
-	app := NewRouter(nil, nil, nil, nil, NewInternalHandler(nil, nil, ""))
+	app := NewRouter(nil, nil, nil, nil, NewInternalHandler(nil, nil), "s3cret", testGatewayToken)
 	NewOverviewHandler(query.NewOverviewUseCase(repo, nil, nil)).Register(app)
-	resp, err := app.Test(httptest.NewRequest(http.MethodGet, path, nil))
+	req := httptest.NewRequest(http.MethodGet, path, nil)
+	req.Header.Set("Authorization", "Bearer s3cret")
+	resp, err := app.Test(req)
 	require.NoError(t, err)
 	body, err := io.ReadAll(resp.Body)
 	require.NoError(t, err)

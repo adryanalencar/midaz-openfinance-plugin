@@ -136,7 +136,7 @@ func (s *MemStore) ListAwaitingReconciliation(_ context.Context, f domain.HeldTr
 	defer s.mu.Unlock()
 	out := []domain.ProcessedTransaction{}
 	for _, tx := range s.Txs {
-		if tx.Status == domain.TxStatusAwaitingReconciliation && (f.ConnectionID == "" || tx.ConnectionID == f.ConnectionID) {
+		if tx.Status == domain.TxStatusAwaitingReconciliation && (f.ConnectionID == "" || tx.ConnectionID == f.ConnectionID) && s.visible(tx, f.CompanyID) {
 			out = append(out, *tx)
 		}
 	}
@@ -176,11 +176,14 @@ func (s *MemStore) ResolveHeldTransaction(_ context.Context, bankTxID, status, c
 	return true, nil
 }
 
-func (s *MemStore) ListConnections(_ context.Context) ([]domain.ConnectionOverview, error) {
+func (s *MemStore) ListConnections(_ context.Context, companyID string) ([]domain.ConnectionOverview, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	out := []domain.ConnectionOverview{}
 	for _, c := range s.Connections {
+		if companyID != "" && c.CompanyID != companyID {
+			continue
+		}
 		o := domain.ConnectionOverview{
 			ID: c.ID, Provider: c.Provider, BankName: c.BankCompe, BankAccountID: c.BankAccountID,
 			MidazAccountAlias: c.MidazAccountAlias, MotherAccountAlias: c.MotherAccountAlias,
@@ -205,7 +208,7 @@ func (s *MemStore) ListStatement(_ context.Context, f domain.StatementFilter) ([
 	defer s.mu.Unlock()
 	out := []domain.StatementLine{}
 	for _, tx := range s.Txs {
-		if f.ConnectionID == "" || tx.ConnectionID == f.ConnectionID {
+		if (f.ConnectionID == "" || tx.ConnectionID == f.ConnectionID) && s.visible(tx, f.CompanyID) {
 			out = append(out, domain.StatementLine{ProcessedTransaction: *tx, BankName: s.Connections[tx.ConnectionID].BankCompe})
 		}
 	}
@@ -218,14 +221,27 @@ func (s *MemStore) ListStatement(_ context.Context, f domain.StatementFilter) ([
 	return out, total, nil
 }
 
-func (s *MemStore) GetSyncSummary(_ context.Context) (*domain.SyncSummary, error) {
+func (s *MemStore) GetSyncSummary(_ context.Context, companyID string) (*domain.SyncSummary, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	sum := &domain.SyncSummary{AccountsTracked: len(s.Connections), TotalTransactions: len(s.Txs)}
-	for _, cp := range s.Checkpoints {
-		if cp.Status == "FAILED" {
+	sum := &domain.SyncSummary{}
+	for _, c := range s.Connections {
+		if companyID != "" && c.CompanyID != companyID {
+			continue
+		}
+		sum.AccountsTracked++
+		if cp := s.Checkpoints[c.ID]; cp != nil && cp.Status == "FAILED" {
 			sum.FailedConnections++
 		}
 	}
+	for _, tx := range s.Txs {
+		if s.visible(tx, companyID) {
+			sum.TotalTransactions++
+		}
+	}
 	return sum, nil
+}
+
+func (s *MemStore) visible(tx *domain.ProcessedTransaction, companyID string) bool {
+	return companyID == "" || s.Connections[tx.ConnectionID].CompanyID == companyID
 }

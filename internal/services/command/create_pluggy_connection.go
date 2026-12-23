@@ -40,6 +40,11 @@ type NewMotherAccountInput struct {
 // or a new one (newMotherAccount). The Open Finance account is always created in Midaz as a
 // subaccount of it. midazAccountAlias optionally overrides the generated subaccount alias.
 type CreatePluggyConnectionCommand struct {
+	// CompanyID and CompanyDocument (CNPJ) come from the authenticated request, never from the body.
+	// With a company, the item, the mother account and the receivables account must all be its own.
+	CompanyID       string `json:"-"`
+	CompanyDocument string `json:"-"`
+
 	ItemID                           string                 `json:"itemId"`
 	AccountID                        string                 `json:"accountId"`
 	MidazAccountAlias                string                 `json:"midazAccountAlias,omitempty"`
@@ -62,7 +67,7 @@ type CreatePluggyConnectionResult struct {
 type MidazAccountGateway interface {
 	GetAccountByID(ctx context.Context, id string) (*domain.MidazAccount, error)
 	GetAccountByAlias(ctx context.Context, alias string) (*domain.MidazAccount, error)
-	ListMotherAccounts(ctx context.Context) ([]domain.MidazAccount, error)
+	ListMotherAccounts(ctx context.Context, companyID string) ([]domain.MidazAccount, error)
 	CreateAccount(ctx context.Context, input *midaz.CreateAccountInput) (*domain.MidazAccount, error)
 	DeleteAccount(ctx context.Context, id string) error
 }
@@ -107,20 +112,14 @@ func (uc *CreatePluggyConnectionUseCase) Execute(ctx context.Context, cmd *Creat
 		return nil, errors.New("storage is not configured (database unavailable); connection was not created")
 	}
 
-	// 1. Refuse duplicates before touching Midaz.
-	existing, err := uc.storageRepo.FindConnectionByAccountID(ctx, cmd.AccountID)
-	if err != nil {
-		return nil, fmt.Errorf("failed to check existing connections: %w", err)
-	}
-	if existing != nil {
-		return nil, fmt.Errorf("%w: Pluggy account %s is already connected to Midaz account %s",
-			ErrConflict, cmd.AccountID, existing.MidazAccountAlias)
-	}
-
-	// 2. Verify the item and the exact account in Pluggy. No fallback to another account.
+	// 1. Verify the item and the exact account in Pluggy. No fallback to another account.
 	item, err := uc.pluggyClient.GetItem(ctx, cmd.ItemID)
 	if err != nil {
 		return nil, fmt.Errorf("failed to retrieve item %s from Pluggy: %w", cmd.ItemID, err)
+	}
+
+	if cmd.CompanyID != "" && item.ClientUserID != cmd.CompanyID {
+		return nil, fmt.Errorf("%w: Pluggy item %s", ErrNotFound, cmd.ItemID)
 	}
 
 	accounts, err := uc.pluggyClient.ListAccounts(ctx, cmd.ItemID)
@@ -144,12 +143,29 @@ func (uc *CreatePluggyConnectionUseCase) Execute(ctx context.Context, cmd *Creat
 			ErrNotFound, cmd.AccountID, cmd.ItemID, strings.Join(ids, ", "))
 	}
 
+	// 2. Refuse duplicates before touching Midaz.
+	existing, err := uc.storageRepo.FindConnectionByAccountID(ctx, cmd.AccountID)
+	if err != nil {
+		return nil, fmt.Errorf("failed to check existing connections: %w", err)
+	}
+	if existing != nil && cmd.CompanyID != "" && existing.CompanyID != cmd.CompanyID {
+		return nil, fmt.Errorf("%w: Pluggy account %s is already connected", ErrConflict, cmd.AccountID)
+	}
+	if existing != nil {
+		return nil, fmt.Errorf("%w: Pluggy account %s is already connected to Midaz account %s",
+			ErrConflict, cmd.AccountID, existing.MidazAccountAlias)
+	}
+
 	bankName := bankAccount.BrandName
 	if item.Connector != nil && item.Connector.Name != "" {
 		bankName = item.Connector.Name
 	}
 	if strings.TrimSpace(bankName) == "" {
 		return nil, fmt.Errorf("Pluggy item %s has no institution name; cannot name the subaccount", cmd.ItemID)
+	}
+
+	if err := uc.checkReceivablesAccount(ctx, cmd); err != nil {
+		return nil, err
 	}
 
 	// 3. Resolve or create the mother account.
@@ -201,6 +217,9 @@ func (uc *CreatePluggyConnectionUseCase) Execute(ctx context.Context, cmd *Creat
 	if document != "" {
 		metadata[midaz.MetadataDocument] = document
 	}
+	if cmd.CompanyID != "" {
+		metadata[midaz.MetadataCompanyID] = cmd.CompanyID
+	}
 	if bankAccount.Number != "" {
 		metadata["bank_account_number"] = bankAccount.Number
 	}
@@ -229,6 +248,7 @@ func (uc *CreatePluggyConnectionUseCase) Execute(ctx context.Context, cmd *Creat
 	now := time.Now().UTC()
 	conn := &domain.BankConnection{
 		ID:                               uuid.New().String(),
+		CompanyID:                        cmd.CompanyID,
 		Provider:                         "pluggy",
 		BankCompe:                        bankName,
 		BankAccountID:                    cmd.AccountID,
@@ -303,6 +323,15 @@ func (uc *CreatePluggyConnectionUseCase) validate(cmd *CreatePluggyConnectionCom
 			return fmt.Errorf("%w: newMotherAccount.document: %v", ErrInvalidInput, err)
 		}
 		nm.Document = doc
+		if cmd.CompanyID != "" {
+			own, err := NormalizeCNPJ(cmd.CompanyDocument)
+			if err != nil {
+				return fmt.Errorf("%w: company document: %v", ErrInvalidInput, err)
+			}
+			if doc != own {
+				return fmt.Errorf("%w: newMotherAccount.document must be the CNPJ of the company", ErrInvalidInput)
+			}
+		}
 		if nm.Alias != "" {
 			alias, err := NormalizeAlias(nm.Alias)
 			if err != nil {
@@ -340,7 +369,7 @@ func (uc *CreatePluggyConnectionUseCase) resolveMotherAccount(ctx context.Contex
 			}
 			mother, err = uc.midazClient.GetAccountByAlias(ctx, ref)
 		}
-		if errors.Is(err, midaz.ErrAccountNotFound) {
+		if errors.Is(err, midaz.ErrAccountNotFound) || (err == nil && !companyOwns(cmd.CompanyID, mother)) {
 			return nil, false, fmt.Errorf("%w: mother account %s does not exist in Midaz", ErrNotFound, ref)
 		}
 		if err != nil {
@@ -355,12 +384,16 @@ func (uc *CreatePluggyConnectionUseCase) resolveMotherAccount(ctx context.Contex
 	nm := cmd.NewMotherAccount
 
 	// A CNPJ has a single mother account.
-	mothers, err := uc.midazClient.ListMotherAccounts(ctx)
+	mothers, err := uc.midazClient.ListMotherAccounts(ctx, "")
 	if err != nil {
 		return nil, false, fmt.Errorf("failed to list mother accounts: %w", err)
 	}
 	for i := range mothers {
 		if metadataString(mothers[i].Metadata, midaz.MetadataDocument) == nm.Document {
+			if !companyOwns(cmd.CompanyID, &mothers[i]) {
+				return nil, false, fmt.Errorf("%w: CNPJ %s already has a mother account that is not linked to this company",
+					ErrConflict, FormatCNPJ(nm.Document))
+			}
 			return nil, false, fmt.Errorf("%w: CNPJ %s already has mother account %s; select it instead of creating a new one",
 				ErrConflict, FormatCNPJ(nm.Document), mothers[i].AliasValue())
 		}
@@ -383,17 +416,21 @@ func (uc *CreatePluggyConnectionUseCase) resolveMotherAccount(ctx context.Contex
 	}
 
 	document := nm.Document
+	metadata := map[string]any{
+		midaz.MetadataRole:     midaz.RoleMotherAccount,
+		midaz.MetadataDocument: document,
+		midaz.MetadataSource:   midaz.SourceName,
+	}
+	if cmd.CompanyID != "" {
+		metadata[midaz.MetadataCompanyID] = cmd.CompanyID
+	}
 	mother, err := uc.midazClient.CreateAccount(ctx, &midaz.CreateAccountInput{
 		Name:      nm.Name,
 		EntityID:  &document,
 		AssetCode: ConnectionAssetCode,
 		Alias:     &alias,
 		Type:      uc.accountType(),
-		Metadata: map[string]any{
-			midaz.MetadataRole:     midaz.RoleMotherAccount,
-			midaz.MetadataDocument: document,
-			midaz.MetadataSource:   midaz.SourceName,
-		},
+		Metadata:  metadata,
 	})
 	if err != nil {
 		return nil, false, fmt.Errorf("failed to create mother account %s: %w", alias, err)
@@ -402,9 +439,31 @@ func (uc *CreatePluggyConnectionUseCase) resolveMotherAccount(ctx context.Contex
 		mother.Alias = &alias
 	}
 	if mother.Metadata == nil {
-		mother.Metadata = map[string]any{midaz.MetadataDocument: document}
+		mother.Metadata = metadata
 	}
 	return mother, true, nil
+}
+
+// companyOwns reports whether the account may be used for the company. Without a company (internal
+// caller) every account may.
+func companyOwns(companyID string, acc *domain.MidazAccount) bool {
+	return companyID == "" || metadataString(acc.Metadata, midaz.MetadataCompanyID) == companyID
+}
+
+// checkReceivablesAccount refuses pairing the connection with another company's receivables.
+func (uc *CreatePluggyConnectionUseCase) checkReceivablesAccount(ctx context.Context, cmd *CreatePluggyConnectionCommand) error {
+	alias := domain.NormalizeAccountAlias(cmd.ReconciliationReceivablesAccount)
+	if cmd.CompanyID == "" || alias == "" {
+		return nil
+	}
+	acc, err := uc.midazClient.GetAccountByAlias(ctx, alias)
+	if errors.Is(err, midaz.ErrAccountNotFound) || (err == nil && !companyOwns(cmd.CompanyID, acc)) {
+		return fmt.Errorf("%w: receivables account %s", ErrNotFound, alias)
+	}
+	if err != nil {
+		return fmt.Errorf("failed to load receivables account %s: %w", alias, err)
+	}
+	return nil
 }
 
 func (uc *CreatePluggyConnectionUseCase) resolveSubAccountAlias(

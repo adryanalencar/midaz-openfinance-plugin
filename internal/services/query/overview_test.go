@@ -49,7 +49,7 @@ func TestListAccountsKeepsAccountsWhenProviderFails(t *testing.T) {
 		"item-1": {{ID: "a1", Number: "123-4", Balance: &balance}, {ID: "other"}},
 	}}
 
-	got, err := NewOverviewUseCase(store, provider, nil).ListAccounts(context.Background())
+	got, err := NewOverviewUseCase(store, provider, nil).ListAccounts(context.Background(), "")
 	require.NoError(t, err)
 	require.Len(t, got, 2)
 	assert.Equal(t, "a1", got[0].ID)
@@ -79,7 +79,7 @@ func TestListConsentsGroupsAccountsOfTheSameConsent(t *testing.T) {
 	uc := NewOverviewUseCase(store, provider, nil)
 	uc.now = func() time.Time { return now }
 
-	got, err := uc.ListConsents(context.Background())
+	got, err := uc.ListConsents(context.Background(), "")
 	require.NoError(t, err)
 	require.Len(t, got, 4)
 	assert.Equal(t, []string{"a1", "a2"}, got[0].AccountIDs)
@@ -94,10 +94,10 @@ func TestOverviewWithProviderThatCannotDescribeConnections(t *testing.T) {
 	store := testutil.NewMemStore(domain.BankConnection{ID: "c1", Provider: "openfinance", BankAccountID: "a1", ConsentID: "urn:x"})
 	uc := NewOverviewUseCase(store, directProvider{}, nil)
 
-	accounts, err := uc.ListAccounts(context.Background())
+	accounts, err := uc.ListAccounts(context.Background(), "")
 	require.NoError(t, err)
 	assert.Len(t, accounts, 1)
-	consents, err := uc.ListConsents(context.Background())
+	consents, err := uc.ListConsents(context.Background(), "")
 	require.NoError(t, err)
 	assert.Len(t, consents, 1)
 }

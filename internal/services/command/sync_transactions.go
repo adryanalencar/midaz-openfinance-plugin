@@ -15,6 +15,7 @@ var ErrSyncConnectionNotFound = errors.New("sync: no bank connection found for a
 
 // SyncTransactionsInput defines the arguments for running a synchronization cycle.
 type SyncTransactionsInput struct {
+	CompanyID               string // Optional: refuse connections of any other company
 	BankAccountID           string
 	TargetMidazAccountAlias string
 	FromDate                time.Time
@@ -114,6 +115,12 @@ func (uc *SyncTransactionsUseCase) Execute(ctx context.Context, input SyncTransa
 	return result, nil
 }
 
+// CheckAccess returns ErrSyncConnectionNotFound unless the bank account is connected by the company.
+func (uc *SyncTransactionsUseCase) CheckAccess(ctx context.Context, companyID, bankAccountID string) error {
+	_, err := uc.resolveConnection(ctx, SyncTransactionsInput{CompanyID: companyID, BankAccountID: bankAccountID})
+	return err
+}
+
 // resolveConnection returns the stored connection of the bank account, so its reconciliation
 // flag applies. Storage is mandatory: without processed_transactions the sync could neither
 // deduplicate nor hold credits for reconciliation, and would re-post on the next run.
@@ -126,7 +133,7 @@ func (uc *SyncTransactionsUseCase) resolveConnection(ctx context.Context, input 
 	if err != nil {
 		return nil, fmt.Errorf("sync: failed to look up connection for account %s: %w", input.BankAccountID, err)
 	}
-	if conn == nil {
+	if conn == nil || (input.CompanyID != "" && conn.CompanyID != input.CompanyID) {
 		return nil, fmt.Errorf("%w: %s", ErrSyncConnectionNotFound, input.BankAccountID)
 	}
 	return conn, nil

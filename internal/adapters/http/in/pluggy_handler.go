@@ -2,6 +2,7 @@ package in
 
 import (
 	"errors"
+	"fmt"
 
 	"github.com/LerianStudio/midaz-plugin-openfinance/internal/adapters/http/out/midaz"
 	"github.com/LerianStudio/midaz-plugin-openfinance/internal/adapters/providers/pluggy"
@@ -51,6 +52,21 @@ func (h *PluggyHandler) CreateConnectToken(c *fiber.Ctx) error {
 		}
 	}
 
+	if company := callerCompany(c); company != "" {
+		if req.ItemID != "" {
+			if _, err := h.companyItem(c, req.ItemID); err != nil {
+				return itemError(c, err)
+			}
+		}
+		// The item created with this token is tied to the company, which is what authorizes it to
+		// read the item later. The webhook is the one configured in Pluggy.
+		if req.Options == nil {
+			req.Options = &pluggy.ConnectTokenOptions{}
+		}
+		req.Options.ClientUserID = company
+		req.Options.WebhookURL = ""
+	}
+
 	resp, err := h.pluggyClient.CreateConnectToken(c.Context(), &req)
 	if err != nil {
 		return c.Status(fiber.StatusBadGateway).JSON(fiber.Map{
@@ -75,11 +91,9 @@ func (h *PluggyHandler) ListItemAccounts(c *fiber.Ctx) error {
 	}
 
 	itemID := c.Params("itemId")
-	item, err := h.pluggyClient.GetItem(c.Context(), itemID)
+	item, err := h.companyItem(c, itemID)
 	if err != nil {
-		return c.Status(fiber.StatusBadGateway).JSON(fiber.Map{
-			"error": "failed to retrieve item from Pluggy: " + err.Error(),
-		})
+		return itemError(c, err)
 	}
 
 	accounts, err := h.pluggyClient.ListAccounts(c.Context(), itemID)
@@ -100,6 +114,27 @@ func (h *PluggyHandler) ListItemAccounts(c *fiber.Ctx) error {
 		"institution": institution,
 		"items":       accounts,
 		"count":       len(accounts),
+	})
+}
+
+// companyItem retrieves an item, or command.ErrNotFound when it was not created by the caller company.
+func (h *PluggyHandler) companyItem(c *fiber.Ctx, itemID string) (*pluggy.PluggyItem, error) {
+	item, err := h.pluggyClient.GetItem(c.Context(), itemID)
+	if err != nil {
+		return nil, err
+	}
+	if company := callerCompany(c); company != "" && item.ClientUserID != company {
+		return nil, fmt.Errorf("%w: Pluggy item %s", command.ErrNotFound, itemID)
+	}
+	return item, nil
+}
+
+func itemError(c *fiber.Ctx, err error) error {
+	if errors.Is(err, command.ErrNotFound) {
+		return c.Status(fiber.StatusNotFound).JSON(fiber.Map{"error": err.Error()})
+	}
+	return c.Status(fiber.StatusBadGateway).JSON(fiber.Map{
+		"error": "failed to retrieve item from Pluggy: " + err.Error(),
 	})
 }
 
@@ -124,6 +159,9 @@ func (h *PluggyHandler) CreateConnection(c *fiber.Ctx) error {
 			"error": "invalid connection payload: " + err.Error(),
 		})
 	}
+
+	cmd.CompanyID = callerCompany(c)
+	cmd.CompanyDocument = callerCompanyDocument(c)
 
 	result, err := h.createConnectionCmd.Execute(c.Context(), &cmd)
 	if err != nil {

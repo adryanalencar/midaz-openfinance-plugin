@@ -60,7 +60,9 @@ func (h *SyncHandler) TriggerSync(c *fiber.Ctx) error {
 		})
 	}
 
-	if req.BankAccountID == "" || req.TargetMidazAccountAlias == "" {
+	// The posting target is always the one stored in the connection, so a company does not inform it.
+	company := callerCompany(c)
+	if req.BankAccountID == "" || (company == "" && req.TargetMidazAccountAlias == "") {
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{
 			"error": "bank_account_id and target_midaz_account_alias are required",
 		})
@@ -79,7 +81,21 @@ func (h *SyncHandler) TriggerSync(c *fiber.Ctx) error {
 		})
 	}
 
+	if company != "" {
+		if h.syncCmd == nil {
+			return c.Status(fiber.StatusServiceUnavailable).JSON(fiber.Map{"error": "sync is not available"})
+		}
+		err := h.syncCmd.CheckAccess(c.Context(), company, req.BankAccountID)
+		if errors.Is(err, command.ErrSyncConnectionNotFound) {
+			return c.Status(fiber.StatusNotFound).JSON(fiber.Map{"error": err.Error()})
+		}
+		if err != nil {
+			return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		}
+	}
+
 	input := command.SyncTransactionsInput{
+		CompanyID:               company,
 		BankAccountID:           req.BankAccountID,
 		TargetMidazAccountAlias: req.TargetMidazAccountAlias,
 		FromDate:                fromDate,
@@ -105,7 +121,7 @@ func (h *SyncHandler) TriggerSync(c *fiber.Ctx) error {
 
 // GetStatus returns the current sync status and metrics.
 func (h *SyncHandler) GetStatus(c *fiber.Ctx) error {
-	status, err := h.statusQ.Execute(c.Context())
+	status, err := h.statusQ.Execute(c.Context(), callerCompany(c))
 	if errors.Is(err, query.ErrStorageUnavailable) {
 		return c.Status(fiber.StatusServiceUnavailable).JSON(fiber.Map{"error": err.Error()})
 	}

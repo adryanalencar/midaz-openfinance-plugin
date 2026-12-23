@@ -2,21 +2,16 @@ package in
 
 import (
 	"github.com/gofiber/fiber/v2"
-	"github.com/gofiber/fiber/v2/middleware/cors"
 	"github.com/gofiber/fiber/v2/middleware/recover"
 )
 
 // NewRouter registers all HTTP routes for the Open Finance Plugin.
-func NewRouter(mh *ManifestHandler, sh *SyncHandler, wh *WebhookHandler, ph *PluggyHandler, ih *InternalHandler) *fiber.App {
+func NewRouter(mh *ManifestHandler, sh *SyncHandler, wh *WebhookHandler, ph *PluggyHandler, ih *InternalHandler, internalToken, gatewayToken string) *fiber.App {
 	app := fiber.New(fiber.Config{
 		DisableStartupMessage: true,
 	})
 
 	app.Use(recover.New())
-	app.Use(cors.New(cors.Config{
-		AllowOrigins: "*",
-		AllowHeaders: "Origin, Content-Type, Accept, Authorization",
-	}))
 
 	// Health check
 	app.Get("/health", func(c *fiber.Ctx) error {
@@ -36,6 +31,20 @@ func NewRouter(mh *ManifestHandler, sh *SyncHandler, wh *WebhookHandler, ph *Plu
 
 	// Core API Group
 	v1 := app.Group("/v1")
+
+	// Internal endpoints for the external reconciler and the receivables plugin
+	internal := v1.Group("/internal", RequireInternalToken(internalToken))
+	if ih != nil {
+		internal.Get("/transactions/awaiting-reconciliation", ih.ListAwaitingReconciliation)
+		internal.Get("/connections/:connectionId", ih.GetConnection)
+		internal.Post("/transactions/mark-processed", ih.MarkProcessed)
+		internal.Post("/transactions/:bankTransactionId/post", ih.PostHeld)
+	}
+
+	// Everything registered under /v1 from here on (also after NewRouter returns) needs a caller:
+	// the gateway acting for a company, or an internal service.
+	v1.Use(RequireCaller(internalToken, gatewayToken))
+
 	v1.Post("/sync", sh.TriggerSync)
 	v1.Get("/sync/status", sh.GetStatus)
 
@@ -49,13 +58,6 @@ func NewRouter(mh *ManifestHandler, sh *SyncHandler, wh *WebhookHandler, ph *Plu
 	// Bank lines held until the external reconciler decides their Midaz source
 	if ih != nil {
 		v1.Get("/transactions/awaiting-reconciliation", ih.ListAwaitingReconciliation)
-
-		// Internal endpoints for the external reconciler (shared-token protected)
-		internal := v1.Group("/internal", RequireInternalToken(ih.token))
-		internal.Get("/transactions/awaiting-reconciliation", ih.ListAwaitingReconciliation)
-		internal.Get("/connections/:connectionId", ih.GetConnection)
-		internal.Post("/transactions/mark-processed", ih.MarkProcessed)
-		internal.Post("/transactions/:bankTransactionId/post", ih.PostHeld)
 	}
 
 	return app
