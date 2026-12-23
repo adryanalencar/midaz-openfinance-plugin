@@ -155,6 +155,7 @@ flowchart TD
 This plugin does not talk to any reconciliation engine. The external Arcv reconciler orchestrates
 the reconciliation and calls this plugin's internal API.
 
+* Lines the bank has not settled (`PENDING` at Pluggy: blocked, scheduled) are left out until they are.
 * Connection **without** `reconciliation_enabled`: every line is posted to Midaz right away
   (credits come from `@external/BRL`).
 * Connection **with** `reconciliation_enabled`:
@@ -424,6 +425,7 @@ curl http://localhost:8085/health
 | `POST` | `/v1/connections/pluggy` | Registers a newly authorized Item and maps account IDs to Midaz aliases. The last 3 months are imported, after an opening balance (current balance without those lines) that lets Midaz accept the debits. |
 | `POST` | `/v1/connections/:connectionId/renew` | Token and item ID to open the Connect Widget in update mode, when the bank login expired. |
 | `POST` | `/v1/connections/:connectionId/refresh` | Reads the item status at Pluggy and stores it. |
+| `DELETE` | `/v1/connections/:connectionId` | Disconnects a bank account: status `CLOSED`, and the bank authorization is withdrawn when no other connected account uses it. The lines stay. Connecting the same account again resumes this connection, without repeating lines. |
 | `POST` | `/webhooks/pluggy` | Ingestion endpoint receiving Pluggy event webhooks. |
 
 #### 1. Generate Connect Token

@@ -31,6 +31,9 @@ type BankTransaction struct {
 	TransactionDate  time.Time       `json:"transactionDate"`
 	BookingDateTime  time.Time       `json:"bookingDateTime"`
 	RawMetadata      map[string]any  `json:"rawMetadata,omitempty"`
+
+	// Pending: blocked, scheduled or still being processed by the bank. It may change or never happen.
+	Pending bool `json:"pending,omitempty"`
 }
 
 // TransactionPage represents a paginated list of bank transactions.

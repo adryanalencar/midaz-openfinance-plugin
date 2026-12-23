@@ -14,11 +14,14 @@ import (
 	"github.com/LerianStudio/midaz-plugin-openfinance/internal/adapters/providers/pluggy"
 	"github.com/LerianStudio/midaz-plugin-openfinance/internal/bootstrap"
 	"github.com/LerianStudio/midaz-plugin-openfinance/internal/domain"
+	"github.com/LerianStudio/midaz-plugin-openfinance/internal/testutil"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
 type mockWebhookStorage struct {
+	*testutil.MemStore // for what the tests here do not look at
+
 	connections   map[string]*domain.BankConnection
 	processedTxs  map[string]bool
 	recordedTxs   []*domain.ProcessedTransaction
@@ -28,6 +31,7 @@ type mockWebhookStorage struct {
 
 func newMockWebhookStorage() *mockWebhookStorage {
 	return &mockWebhookStorage{
+		MemStore:      testutil.NewMemStore(),
 		connections:   make(map[string]*domain.BankConnection),
 		processedTxs:  make(map[string]bool),
 		recordedTxs:   make([]*domain.ProcessedTransaction, 0),

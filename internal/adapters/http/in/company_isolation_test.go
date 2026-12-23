@@ -163,6 +163,10 @@ func TestCompanyIsolation_RenewConnection(t *testing.T) {
 			assert.Equal(t, http.StatusNotFound, status, action+" "+id)
 		}
 	}
+	for _, id := range []string{"conn-b", "conn-old", "missing"} {
+		status, _ := call(t, app, "DELETE", "/v1/connections/"+id, "", testGatewayToken, companyA)
+		assert.Equal(t, http.StatusNotFound, status, "disconnect "+id)
+	}
 	assert.Empty(t, tokens)
 
 	status, body := call(t, app, "POST", "/v1/connections/conn-a/renew", "", testGatewayToken, companyA)

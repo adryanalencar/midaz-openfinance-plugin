@@ -14,12 +14,15 @@ import (
 	"github.com/LerianStudio/midaz-plugin-openfinance/internal/bootstrap"
 	"github.com/LerianStudio/midaz-plugin-openfinance/internal/domain"
 	"github.com/LerianStudio/midaz-plugin-openfinance/internal/services/command"
+	"github.com/LerianStudio/midaz-plugin-openfinance/internal/testutil"
 	"github.com/gofiber/fiber/v2"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
 type mockPluggyHandlerStorage struct {
+	*testutil.MemStore // for what the tests here do not look at
+
 	savedConns map[string]*domain.BankConnection
 }
 

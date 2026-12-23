@@ -144,6 +144,7 @@ func (c *Client) FetchTransactions(ctx context.Context, token, accountID string,
 			Currency:        raw.TransactionAmount.Currency,
 			TransactionDate: dt,
 			BookingDateTime: dt,
+			Pending:         isPending(raw.CompletedAuthorisedPaymentType),
 			RawMetadata: map[string]any{
 				"partie_cnpj_cpf":   raw.PartieCnpjCpf,
 				"partie_compe_code": raw.PartieCompeCode,
@@ -160,6 +161,11 @@ func (c *Client) FetchTransactions(ctx context.Context, token, accountID string,
 		TotalPages:   txResponse.Meta.TotalPages,
 		TotalRecords: txResponse.Meta.TotalRecords,
 	}, nil
+}
+
+// isPending reads completedAuthorisedPaymentType, which is also TRANSACAO_PROCESSANDO or LANCAMENTO_FUTURO.
+func isPending(completion string) bool {
+	return completion != "" && completion != "TRANSACAO_EFETIVADA"
 }
 
 // FetchCurrentTransactions queries the intraday transactions endpoint (/transactions-current).
@@ -223,6 +229,7 @@ func (c *Client) FetchCurrentTransactions(ctx context.Context, token, accountID 
 			Currency:        raw.TransactionAmount.Currency,
 			TransactionDate: dt,
 			BookingDateTime: dt,
+			Pending:         isPending(raw.CompletedAuthorisedPaymentType),
 		})
 	}
 

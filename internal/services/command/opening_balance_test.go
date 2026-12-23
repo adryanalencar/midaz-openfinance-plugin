@@ -24,7 +24,8 @@ func TestOpeningBalance(t *testing.T) {
 		{"id": "1", "type": "CREDIT", "amount": 147, "date": "` + day(1) + `"},
 		{"id": "2", "type": "CREDIT", "amount": 1850, "date": "` + day(2) + `"},
 		{"id": "3", "type": "DEBIT", "amount": -420.9, "date": "` + day(3) + `"},
-		{"id": "4", "type": "CREDIT", "amount": 9999, "date": "` + day(200) + `"}
+		{"id": "4", "type": "CREDIT", "amount": 9999, "date": "` + day(200) + `"},
+		{"id": "5", "type": "DEBIT", "amount": -77, "date": "` + day(1) + `", "status": "PENDING"}
 	]}`
 	status := http.StatusOK
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

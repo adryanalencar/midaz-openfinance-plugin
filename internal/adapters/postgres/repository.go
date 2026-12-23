@@ -10,7 +10,7 @@ import (
 
 	"github.com/LerianStudio/midaz-plugin-openfinance/internal/domain"
 	"github.com/google/uuid"
-	_ "github.com/lib/pq"
+	"github.com/lib/pq"
 	"github.com/shopspring/decimal"
 )
 
@@ -114,19 +114,30 @@ func (r *Repository) findConnection(ctx context.Context, where, arg string) (*do
 
 // UpdateConnectionStatus updates the status of the connections matching a connection ID, a bank account
 // ID or a consent ID. Pluggy events carry the item ID, stored as consent, which may cover several accounts.
+// A connection closed by the merchant stays closed: only ReopenConnection brings it back.
 func (r *Repository) UpdateConnectionStatus(ctx context.Context, id, status string) error {
 	query := `
 		UPDATE bank_connections
 		SET status = $1, updated_at = $2
-		WHERE id = $3 OR bank_account_id = $3 OR consent_id = $3;
+		WHERE (id = $3 OR bank_account_id = $3 OR consent_id = $3) AND status <> $4;
 	`
-	_, err := r.db.ExecContext(ctx, query, status, time.Now().UTC(), id)
+	_, err := r.db.ExecContext(ctx, query, status, time.Now().UTC(), id, domain.ConnectionClosed)
 	return err
 }
 
 // ListActiveConnections returns all active bank connections scheduled for synchronization.
 func (r *Repository) ListActiveConnections(ctx context.Context) ([]domain.BankConnection, error) {
-	rows, err := r.db.QueryContext(ctx, `SELECT `+connectionColumns+` FROM bank_connections WHERE status = 'ACTIVE';`)
+	return r.listConnections(ctx, `status = 'ACTIVE'`)
+}
+
+// ListOverConnections returns the connections of a company that ended, the latest first.
+func (r *Repository) ListOverConnections(ctx context.Context, companyID string) ([]domain.BankConnection, error) {
+	return r.listConnections(ctx, `status IN ($1, $2) AND COALESCE(company_id::text, '') = $3 ORDER BY updated_at DESC`,
+		domain.ConnectionClosed, domain.ConnectionDisconnected, companyID)
+}
+
+func (r *Repository) listConnections(ctx context.Context, where string, args ...any) ([]domain.BankConnection, error) {
+	rows, err := r.db.QueryContext(ctx, `SELECT `+connectionColumns+` FROM bank_connections WHERE `+where+`;`, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -142,6 +153,40 @@ func (r *Repository) ListActiveConnections(ctx context.Context) ([]domain.BankCo
 	}
 
 	return connections, rows.Err()
+}
+
+// IsConsentShared tells whether another connection that is not over uses the consent.
+func (r *Repository) IsConsentShared(ctx context.Context, consentID, connectionID string) (bool, error) {
+	query := `SELECT EXISTS(SELECT 1 FROM bank_connections WHERE consent_id = $1 AND id <> $2 AND status NOT IN ($3, $4));`
+	var shared bool
+	err := r.db.QueryRowContext(ctx, query, consentID, connectionID, domain.ConnectionClosed, domain.ConnectionDisconnected).Scan(&shared)
+	return shared, err
+}
+
+// ReopenConnection brings an ended connection back under the IDs the provider gave to it now.
+func (r *Repository) ReopenConnection(ctx context.Context, conn *domain.BankConnection, repeated []string) error {
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	if _, err := tx.ExecContext(ctx, `
+		INSERT INTO repeated_bank_lines (bank_transaction_id, connection_id)
+		SELECT unnest($1::text[]), $2
+		ON CONFLICT (bank_transaction_id) DO NOTHING;
+	`, pq.Array(repeated), conn.ID); err != nil {
+		return err
+	}
+	conn.UpdatedAt = time.Now().UTC()
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE bank_connections
+		SET bank_account_id = $2, consent_id = $3, status = $4, opening_at = $5, updated_at = $6
+		WHERE id = $1;
+	`, conn.ID, conn.BankAccountID, conn.ConsentID, conn.Status, conn.OpeningAt, conn.UpdatedAt); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // UpdateConnectionTokens refreshes authentication credentials for a bank connection.
@@ -215,10 +260,37 @@ func (r *Repository) SaveCheckpoint(ctx context.Context, cp *domain.SyncCheckpoi
 
 // IsTransactionProcessed verifies if a transaction from the bank was already posted to Midaz.
 func (r *Repository) IsTransactionProcessed(ctx context.Context, bankTxID string) (bool, error) {
-	query := `SELECT EXISTS(SELECT 1 FROM processed_transactions WHERE bank_transaction_id = $1);`
+	query := `
+		SELECT EXISTS(SELECT 1 FROM processed_transactions WHERE bank_transaction_id = $1)
+		    OR EXISTS(SELECT 1 FROM repeated_bank_lines WHERE bank_transaction_id = $1);
+	`
 	var exists bool
 	err := r.db.QueryRowContext(ctx, query, bankTxID).Scan(&exists)
 	return exists, err
+}
+
+// ListIngestedLines returns the lines of the bank ingested by a connection. The few stored before the
+// booking date was kept are left out.
+func (r *Repository) ListIngestedLines(ctx context.Context, connectionID string) ([]domain.ProcessedTransaction, error) {
+	rows, err := r.db.QueryContext(ctx, `
+		SELECT bank_transaction_id, amount, credit_debit, booking_date
+		FROM processed_transactions
+		WHERE connection_id = $1 AND booking_date IS NOT NULL AND bank_transaction_id <> $2;
+	`, connectionID, domain.OpeningBalancePrefix+connectionID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var lines []domain.ProcessedTransaction
+	for rows.Next() {
+		var tx domain.ProcessedTransaction
+		if err := rows.Scan(&tx.BankTransactionID, &tx.Amount, &tx.CreditDebit, &tx.BookingDate); err != nil {
+			return nil, err
+		}
+		lines = append(lines, tx)
+	}
+	return lines, rows.Err()
 }
 
 // RecordProcessedTransaction persists an ingested bank line for deduplication. Lines held for

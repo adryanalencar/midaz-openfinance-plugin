@@ -22,6 +22,9 @@ const (
 	IngestHeld             IngestOutcome = "HELD_AWAITING_RECONCILIATION"
 	// IngestSkippedBeforeOpening: the line is older than the opening balance, which already includes it.
 	IngestSkippedBeforeOpening IngestOutcome = "SKIPPED_BEFORE_OPENING"
+	// IngestSkippedPending: the bank has not settled the line. It is not recorded, so that it is ingested
+	// when the provider sends it again as settled.
+	IngestSkippedPending IngestOutcome = "SKIPPED_PENDING"
 )
 
 // OpeningBalanceDescription names the opening balance in the statement.
@@ -77,11 +80,15 @@ func (i *TransactionIngestor) PostOpeningBalance(ctx context.Context, conn *doma
 	return nil
 }
 
-// Ingest makes sure the opening balance is posted, deduplicates, then either holds the line (reconciliation enabled + credit) or posts it
-// against @external/BRL and records it.
+// Ingest leaves out the lines the bank has not settled, makes sure the opening balance is posted,
+// deduplicates, then either holds the line (reconciliation enabled + credit) or posts it against
+// @external/BRL and records it.
 func (i *TransactionIngestor) Ingest(ctx context.Context, conn *domain.BankConnection, tx domain.BankTransaction) (IngestOutcome, error) {
 	if conn == nil {
 		return "", fmt.Errorf("ingest: bank connection is required")
+	}
+	if tx.Pending {
+		return IngestSkippedPending, nil
 	}
 	if conn.OpeningAt != nil && tx.BookingDateTime.Before(*conn.OpeningAt) {
 		return IngestSkippedBeforeOpening, nil

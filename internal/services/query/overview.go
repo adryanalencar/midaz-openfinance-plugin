@@ -241,7 +241,7 @@ func (uc *OverviewUseCase) connections(ctx context.Context, companyID string) ([
 }
 
 func (uc *OverviewUseCase) canDescribe(c domain.ConnectionOverview) bool {
-	return uc.details != nil && c.ConsentID != "" && c.Provider == uc.details.GetName()
+	return uc.details != nil && !domain.ConnectionIsOver(c.Status) && c.ConsentID != "" && c.Provider == uc.details.GetName()
 }
 
 // forEachConsent calls the provider once per distinct consent. A provider failure is logged and only

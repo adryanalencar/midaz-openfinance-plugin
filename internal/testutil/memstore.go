@@ -18,6 +18,7 @@ type MemStore struct {
 	Connections map[string]domain.BankConnection
 	Checkpoints map[string]*domain.SyncCheckpoint
 	Txs         map[string]*domain.ProcessedTransaction
+	Repeated    map[string]bool
 }
 
 func NewMemStore(conns ...domain.BankConnection) *MemStore {
@@ -25,6 +26,7 @@ func NewMemStore(conns ...domain.BankConnection) *MemStore {
 		Connections: map[string]domain.BankConnection{},
 		Checkpoints: map[string]*domain.SyncCheckpoint{},
 		Txs:         map[string]*domain.ProcessedTransaction{},
+		Repeated:    map[string]bool{},
 	}
 	for _, c := range conns {
 		s.Connections[c.ID] = c
@@ -80,12 +82,57 @@ func (s *MemStore) UpdateConnectionStatus(_ context.Context, id, status string) 
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for key, c := range s.Connections {
-		if c.ID == id || c.BankAccountID == id || c.ConsentID == id {
+		if (c.ID == id || c.BankAccountID == id || c.ConsentID == id) && c.Status != domain.ConnectionClosed {
 			c.Status = status
 			s.Connections[key] = c
 		}
 	}
 	return nil
+}
+
+func (s *MemStore) ListOverConnections(_ context.Context, companyID string) ([]domain.BankConnection, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var out []domain.BankConnection
+	for _, c := range s.Connections {
+		if c.IsOver() && c.CompanyID == companyID {
+			out = append(out, c)
+		}
+	}
+	return out, nil
+}
+
+func (s *MemStore) IsConsentShared(_ context.Context, consentID, connectionID string) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, c := range s.Connections {
+		if c.ConsentID == consentID && c.ID != connectionID && !c.IsOver() {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+func (s *MemStore) ReopenConnection(_ context.Context, conn *domain.BankConnection, repeated []string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.Connections[conn.ID] = *conn
+	for _, id := range repeated {
+		s.Repeated[id] = true
+	}
+	return nil
+}
+
+func (s *MemStore) ListIngestedLines(_ context.Context, connectionID string) ([]domain.ProcessedTransaction, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var out []domain.ProcessedTransaction
+	for _, tx := range s.Txs {
+		if tx.ConnectionID == connectionID && tx.BankTransactionID != domain.OpeningBalancePrefix+connectionID {
+			out = append(out, *tx)
+		}
+	}
+	return out, nil
 }
 
 func (s *MemStore) GetCheckpoint(_ context.Context, connectionID string) (*domain.SyncCheckpoint, error) {
@@ -105,7 +152,7 @@ func (s *MemStore) IsTransactionProcessed(_ context.Context, bankTxID string) (b
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	_, ok := s.Txs[bankTxID]
-	return ok, nil
+	return ok || s.Repeated[bankTxID], nil
 }
 
 func (s *MemStore) RecordProcessedTransaction(_ context.Context, tx *domain.ProcessedTransaction) error {

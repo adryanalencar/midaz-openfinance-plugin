@@ -101,7 +101,7 @@ func (uc *SyncTransactionsUseCase) Execute(ctx context.Context, input SyncTransa
 				result.RecordsPosted++
 			case IngestHeld:
 				result.RecordsHeld++
-			case IngestSkippedDuplicate, IngestSkippedBeforeOpening:
+			case IngestSkippedDuplicate, IngestSkippedBeforeOpening, IngestSkippedPending:
 				result.RecordsSkipped++
 			}
 		}
@@ -133,7 +133,7 @@ func (uc *SyncTransactionsUseCase) resolveConnection(ctx context.Context, input 
 	if err != nil {
 		return nil, fmt.Errorf("sync: failed to look up connection for account %s: %w", input.BankAccountID, err)
 	}
-	if conn == nil || (input.CompanyID != "" && conn.CompanyID != input.CompanyID) {
+	if conn == nil || conn.IsOver() || (input.CompanyID != "" && conn.CompanyID != input.CompanyID) {
 		return nil, fmt.Errorf("%w: %s", ErrSyncConnectionNotFound, input.BankAccountID)
 	}
 	return conn, nil

@@ -161,7 +161,7 @@ func (uc *CreatePluggyConnectionUseCase) Execute(ctx context.Context, cmd *Creat
 	if existing != nil && cmd.CompanyID != "" && existing.CompanyID != cmd.CompanyID {
 		return nil, fmt.Errorf("%w: Pluggy account %s is already connected", ErrConflict, cmd.AccountID)
 	}
-	if existing != nil {
+	if existing != nil && !existing.IsOver() {
 		return nil, fmt.Errorf("%w: Pluggy account %s is already connected to Midaz account %s",
 			ErrConflict, cmd.AccountID, existing.MidazAccountAlias)
 	}
@@ -172,6 +172,16 @@ func (uc *CreatePluggyConnectionUseCase) Execute(ctx context.Context, cmd *Creat
 	}
 	if strings.TrimSpace(bankName) == "" {
 		return nil, fmt.Errorf("Pluggy item %s has no institution name; cannot name the subaccount", cmd.ItemID)
+	}
+
+	previous := existing
+	if previous == nil {
+		if previous, err = uc.findEnded(ctx, cmd.CompanyID, bankName, bankAccount); err != nil {
+			return nil, err
+		}
+	}
+	if previous != nil {
+		return uc.reopen(ctx, previous, item, bankAccount)
 	}
 
 	if err := uc.checkReceivablesAccount(ctx, cmd); err != nil {
@@ -311,8 +321,8 @@ func (uc *CreatePluggyConnectionUseCase) openingBalance(ctx context.Context, ite
 		return nil, nil, nil
 	}
 	// While the bank is syncing the lines may be behind the balance, and a posted opening cannot be fixed.
-	if item.Status == pluggy.ItemStatusUpdating {
-		return nil, nil, fmt.Errorf("%w: the bank is still sending the data of Pluggy item %s; try again shortly", ErrConflict, item.ID)
+	if err := refuseWhileSyncing(item); err != nil {
+		return nil, nil, err
 	}
 
 	now := time.Now().UTC()
@@ -325,7 +335,7 @@ func (uc *CreatePluggyConnectionUseCase) openingBalance(ctx context.Context, ite
 	opening := *account.Balance
 	for _, tx := range page.Transactions {
 		switch {
-		case tx.BookingDateTime.Before(from):
+		case tx.Pending, tx.BookingDateTime.Before(from):
 		case tx.CreditDebitType == domain.CreditDebitDebit:
 			opening = opening.Add(tx.Amount)
 		default:
@@ -334,6 +344,13 @@ func (uc *CreatePluggyConnectionUseCase) openingBalance(ctx context.Context, ite
 	}
 	opening = opening.Round(2)
 	return &from, &opening, nil
+}
+
+func refuseWhileSyncing(item *pluggy.PluggyItem) error {
+	if item.Status == pluggy.ItemStatusUpdating {
+		return fmt.Errorf("%w: the bank is still sending the data of Pluggy item %s; try again shortly", ErrConflict, item.ID)
+	}
+	return nil
 }
 
 // FindConnection returns a stored connection, or ErrNotFound when it is not the company's.
@@ -587,15 +604,20 @@ func (uc *CreatePluggyConnectionUseCase) resolveSubAccountAlias(
 		}
 		// The provider gives new IDs to the account and to its lines when the bank is connected again, so
 		// only the account number tells it is the same one. Its lines would be posted twice.
-		if bankAccount.Number != "" &&
-			metadataString(existing.Metadata, metadataBankAccountNumber) == bankAccount.Number &&
-			metadataString(existing.Metadata, metadataBankBranch) == bankAccount.BranchCode {
+		if sameBankAccount(existing, bankAccount) {
 			return "", fmt.Errorf("%w: bank account is already connected as %s", ErrConflict, alias)
 		}
 	}
 
 	return "", fmt.Errorf("%w: aliases %s are already used in Midaz; send midazAccountAlias to choose one",
 		ErrConflict, strings.Join(candidates, ", "))
+}
+
+// sameBankAccount tells whether the subaccount was created for this account of the same bank.
+func sameBankAccount(acc *domain.MidazAccount, account *domain.BankAccount) bool {
+	return account.Number != "" &&
+		metadataString(acc.Metadata, metadataBankAccountNumber) == account.Number &&
+		metadataString(acc.Metadata, metadataBankBranch) == account.BranchCode
 }
 
 func (uc *CreatePluggyConnectionUseCase) aliasTaken(ctx context.Context, alias string) (bool, error) {

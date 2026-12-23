@@ -20,6 +20,8 @@ import (
 )
 
 type MockStorageRepo struct {
+	*testutil.MemStore // for what the tests here do not look at
+
 	mock.Mock
 }
 
