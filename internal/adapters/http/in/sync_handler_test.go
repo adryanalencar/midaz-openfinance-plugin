@@ -9,6 +9,7 @@ import (
 
 	"github.com/LerianStudio/midaz-plugin-openfinance/internal/bootstrap"
 	"github.com/LerianStudio/midaz-plugin-openfinance/internal/services/query"
+	"github.com/LerianStudio/midaz-plugin-openfinance/internal/testutil"
 	"github.com/gofiber/fiber/v2"
 	"github.com/stretchr/testify/assert"
 )
@@ -17,7 +18,7 @@ import (
 func TestTriggerSyncValidation(t *testing.T) {
 	cfg := &bootstrap.Config{PluginHost: "http://localhost:8085"}
 	mh := NewManifestHandler(cfg)
-	statusQ := query.NewGetSyncStatusUseCase("openfinance")
+	statusQ := query.NewGetSyncStatusUseCase("openfinance", testutil.NewMemStore())
 	sh := NewSyncHandler(nil, statusQ)
 	app := NewRouter(mh, sh, nil, nil, nil)
 
@@ -48,7 +49,7 @@ func TestTriggerSyncValidation(t *testing.T) {
 func TestGetSyncStatusEndpoint(t *testing.T) {
 	cfg := &bootstrap.Config{PluginHost: "http://localhost:8085"}
 	mh := NewManifestHandler(cfg)
-	statusQ := query.NewGetSyncStatusUseCase("openfinance")
+	statusQ := query.NewGetSyncStatusUseCase("openfinance", testutil.NewMemStore())
 	sh := NewSyncHandler(nil, statusQ)
 	app := NewRouter(mh, sh, nil, nil, nil)
 

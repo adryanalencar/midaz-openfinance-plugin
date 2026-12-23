@@ -2,6 +2,7 @@ package in
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	libLog "github.com/LerianStudio/lib-commons/v2/commons/log"
@@ -104,22 +105,16 @@ func (h *SyncHandler) TriggerSync(c *fiber.Ctx) error {
 
 // GetStatus returns the current sync status and metrics.
 func (h *SyncHandler) GetStatus(c *fiber.Ctx) error {
-	if h.statusQ != nil {
-		status, err := h.statusQ.Execute(c.Context())
-		if err != nil {
-			// Don't mask the failure with placeholder metrics.
-			h.logger.Errorf("Failed to compute sync status: %v", err)
-			return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{
-				"error": "failed to compute sync status: " + err.Error(),
-			})
-		}
-		return c.Status(fiber.StatusOK).JSON(status)
+	status, err := h.statusQ.Execute(c.Context())
+	if errors.Is(err, query.ErrStorageUnavailable) {
+		return c.Status(fiber.StatusServiceUnavailable).JSON(fiber.Map{"error": err.Error()})
 	}
-
-	return c.Status(fiber.StatusOK).JSON(fiber.Map{
-		"status":                      "healthy",
-		"accounts_tracked":            1,
-		"total_transactions_ingested": 0,
-		"failed_transactions":         0,
-	})
+	if err != nil {
+		// Don't mask the failure with placeholder metrics.
+		h.logger.Errorf("Failed to compute sync status: %v", err)
+		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{
+			"error": "failed to compute sync status: " + err.Error(),
+		})
+	}
+	return c.Status(fiber.StatusOK).JSON(status)
 }

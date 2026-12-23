@@ -462,7 +462,21 @@ Pluggy dispatches events such as:
 | Method | Endpoint | Description |
 | :--- | :--- | :--- |
 | `POST` | `/v1/sync` | Triggers immediate statement reconciliation for a bank account. |
-| `GET` | `/v1/sync/status` | Returns sync execution statistics, metrics, and provider status. |
+| `GET` | `/v1/sync/status` | Accounts tracked, lines ingested, connections whose last sync failed and time of the last sync, all read from the database. |
+
+---
+
+### Accounts, Consents & Statement
+
+Read-only routes behind the plugin screens. All answer `{"items": [...], "count": n}` and `503` when the database is unavailable.
+
+| Method | Endpoint | Description |
+| :--- | :--- | :--- |
+| `GET` | `/v1/accounts` | Connected bank accounts, whatever their status. `balance`, `number` and `branchCode` come live from Pluggy and are omitted when it does not answer. |
+| `GET` | `/v1/consents` | Authorizations given at the banks, one per consent (it may cover several accounts). `expiresAt` and `permissions` come live from Pluggy. |
+| `GET` | `/v1/transactions?connectionId=&limit=&offset=` | Ingested bank lines, newest first (`limit` 100 by default, 500 at most). Also returns `total`. `type` is `CREDIT` or `DEBIT` and `amount` is always positive. |
+
+Like the other user-facing `/v1` routes, they have no authentication of their own.
 
 #### Trigger Manual Sync:
 ```bash

@@ -94,18 +94,11 @@ Returns recent synchronization history and statistics.
 * **Response Body:**
 ```json
 {
-  "accounts_tracked": 3,
-  "last_successful_sync": "2026-11-19T03:30:00Z",
-  "total_transactions_ingested": 1420,
-  "failed_transactions": 0,
-  "recent_batches": [
-    {
-      "bank_account_id": "itau-cc-001",
-      "records_fetched": 12,
-      "records_posted": 12,
-      "records_skipped": 0,
-      "synced_at": "2026-11-19T03:30:00Z"
-    }
-  ]
+  "status": "healthy",
+  "provider": "pluggy",
+  "accountsTracked": 3,
+  "totalTransactionsIngested": 1420,
+  "failedConnections": 0,
+  "lastSyncAt": "2026-11-19T03:30:00Z"
 }
 ```

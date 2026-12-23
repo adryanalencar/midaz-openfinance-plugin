@@ -22,9 +22,10 @@ function toApiError(err, fallback) {
 // Connecting creates accounts in Midaz and calls Pluggy several times: allow more than the default timeout.
 const CONNECT_TIMEOUT_MS = 30000;
 
+// Máximo de lançamentos por página aceito pelo backend. A busca da tela filtra só o que foi carregado.
+const STATEMENT_LIMIT = 500;
+
 // Sem dados mockados: toda falha da API é propagada para a tela mostrar o erro real.
-// Hoje o backend expõe apenas /v1/sync e /v1/sync/status; as rotas de contas, consentimentos e
-// extrato ainda não existem e por isso as telas mostram o erro "recurso não existe".
 // Os normalizadores abaixo aceitam camelCase (padrão do backend) e snake_case.
 
 const pick = (obj, ...keys) => {
@@ -46,7 +47,7 @@ function normalizeStatus(data) {
     provider: pick(data, 'provider'),
     accountsTracked: pick(data, 'accountsTracked', 'accounts_tracked'),
     totalTransactionsIngested: pick(data, 'totalTransactionsIngested', 'total_transactions_ingested'),
-    failedTransactions: pick(data, 'failedTransactions', 'failed_transactions'),
+    failedConnections: pick(data, 'failedConnections'),
     lastSyncAt: pick(data, 'lastSyncAt', 'last_successful_sync', 'last_sync_at')
   };
 }
@@ -166,7 +167,7 @@ export const openfinanceApi = {
   },
 
   async getTransactions() {
-    const response = await api.get('/v1/transactions');
+    const response = await api.get('/v1/transactions', { params: { limit: STATEMENT_LIMIT } });
     return asList(response.data, 'items', 'transactions').map(normalizeTransaction);
   }
 };

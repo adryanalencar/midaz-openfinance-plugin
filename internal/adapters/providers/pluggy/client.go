@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/LerianStudio/midaz-plugin-openfinance/internal/bootstrap"
@@ -76,8 +77,10 @@ type ItemError struct {
 type PluggyClient struct {
 	cfg        *bootstrap.Config
 	httpClient *http.Client
-	apiKey     string
-	apiKeyExp  time.Time
+
+	authMu    sync.Mutex // guards the two fields below: requests run concurrently
+	apiKey    string
+	apiKeyExp time.Time
 }
 
 // NewPluggyClient initializes the HTTP client for Pluggy.
@@ -96,6 +99,9 @@ func (c *PluggyClient) GetName() string {
 
 // Authenticate exchanges clientId and clientSecret for an apiKey.
 func (c *PluggyClient) Authenticate(ctx context.Context) error {
+	c.authMu.Lock()
+	defer c.authMu.Unlock()
+
 	if c.apiKey != "" && time.Now().Before(c.apiKeyExp) {
 		return nil
 	}
@@ -141,6 +147,12 @@ func (c *PluggyClient) Authenticate(ctx context.Context) error {
 	return nil
 }
 
+func (c *PluggyClient) currentAPIKey() string {
+	c.authMu.Lock()
+	defer c.authMu.Unlock()
+	return c.apiKey
+}
+
 // CreateConnectToken generates an accessToken for the client-side Pluggy Connect Widget.
 func (c *PluggyClient) CreateConnectToken(ctx context.Context, reqPayload *ConnectTokenRequest) (*ConnectTokenResponse, error) {
 	if err := c.Authenticate(ctx); err != nil {
@@ -158,7 +170,7 @@ func (c *PluggyClient) CreateConnectToken(ctx context.Context, reqPayload *Conne
 		return nil, err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("X-API-KEY", c.apiKey)
+	req.Header.Set("X-API-KEY", c.currentAPIKey())
 
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
@@ -190,7 +202,7 @@ func (c *PluggyClient) GetItem(ctx context.Context, itemID string) (*PluggyItem,
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("X-API-KEY", c.apiKey)
+	req.Header.Set("X-API-KEY", c.currentAPIKey())
 
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
@@ -221,7 +233,7 @@ func (c *PluggyClient) DeleteItem(ctx context.Context, itemID string) error {
 	if err != nil {
 		return err
 	}
-	req.Header.Set("X-API-KEY", c.apiKey)
+	req.Header.Set("X-API-KEY", c.currentAPIKey())
 
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
@@ -247,7 +259,7 @@ func (c *PluggyClient) ListAccounts(ctx context.Context, connectionID string) ([
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("X-API-KEY", c.apiKey)
+	req.Header.Set("X-API-KEY", c.currentAPIKey())
 
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
@@ -267,6 +279,8 @@ func (c *PluggyClient) ListAccounts(ctx context.Context, connectionID string) ([
 			Agency   string `json:"agency"`
 			Type     string `json:"type"`
 			Currency string `json:"currencyCode"`
+
+			Balance  *decimal.Decimal `json:"balance"`
 			BankData struct {
 				Name string `json:"name"`
 			} `json:"connector"`
@@ -286,10 +300,66 @@ func (c *PluggyClient) ListAccounts(ctx context.Context, connectionID string) ([
 			Number:     acc.Number,
 			Type:       acc.Type,
 			Currency:   acc.Currency,
+			Balance:    acc.Balance,
 		})
 	}
 
 	return accounts, nil
+}
+
+// GetConsent returns the latest consent given to an item (GET /consents), or nil when it has none.
+func (c *PluggyClient) GetConsent(ctx context.Context, itemID string) (*domain.BankConsent, error) {
+	if err := c.Authenticate(ctx); err != nil {
+		return nil, err
+	}
+
+	reqURL := fmt.Sprintf("%s/consents?itemId=%s", c.cfg.PluggyBaseURL, url.QueryEscape(itemID))
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, reqURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("X-API-KEY", c.currentAPIKey())
+
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("pluggy consents fetch failed: status %d", resp.StatusCode)
+	}
+
+	var page struct {
+		Results []struct {
+			Products    []string   `json:"products"`
+			Permissions []string   `json:"openFinancePermissionsGranted"`
+			CreatedAt   time.Time  `json:"createdAt"`
+			ExpiresAt   *time.Time `json:"expiresAt"`
+			RevokedAt   *time.Time `json:"revokedAt"`
+		} `json:"results"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&page); err != nil {
+		return nil, err
+	}
+
+	var latest *domain.BankConsent
+	for _, r := range page.Results {
+		if latest != nil && !r.CreatedAt.After(latest.CreatedAt) {
+			continue
+		}
+		permissions := r.Permissions
+		if len(permissions) == 0 { // connectors outside Open Finance only inform the products
+			permissions = r.Products
+		}
+		latest = &domain.BankConsent{
+			Permissions: permissions,
+			CreatedAt:   r.CreatedAt,
+			ExpiresAt:   r.ExpiresAt,
+			RevokedAt:   r.RevokedAt,
+		}
+	}
+	return latest, nil
 }
 
 // RawPluggyTransaction is the wire representation of a transaction in Pluggy API v2.
@@ -368,7 +438,7 @@ func (c *PluggyClient) FetchTransactionsFromLink(ctx context.Context, link strin
 	if err != nil {
 		return nil, nil, err
 	}
-	req.Header.Set("X-API-KEY", c.apiKey)
+	req.Header.Set("X-API-KEY", c.currentAPIKey())
 
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
@@ -424,7 +494,7 @@ func (c *PluggyClient) fetchTransactionsURL(ctx context.Context, accountID, reqU
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("X-API-KEY", c.apiKey)
+	req.Header.Set("X-API-KEY", c.currentAPIKey())
 
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
