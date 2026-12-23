@@ -187,7 +187,7 @@ export default function DashboardView() {
             subtitle={
               statusData?.lastSyncAt ? `Última sincronização: ${formatDateTime(statusData.lastSyncAt)}` : 'Sem sincronização registrada'
             }
-            badgeText={!loading && statusData?.failedTransactions ? `${statusData.failedTransactions} com falha` : undefined}
+            badgeText={!loading && statusData?.failedConnections ? `${statusData.failedConnections} conta(s) com falha` : undefined}
             badgeVariant="danger"
             variant="white"
             icon={<IconCheck size={20} />}

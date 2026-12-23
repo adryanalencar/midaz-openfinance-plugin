@@ -19,6 +19,11 @@ import { daysUntil, consentBadge } from '@/utils/consents';
 import { IconShieldCheck, IconClock, IconCheck, IconRefresh } from '@tabler/icons-react';
 
 const permissionLabels = {
+  ACCOUNTS_ALL: 'Dados, Saldo e Extrato da Conta',
+  ACCOUNTS_LIST: 'Consulta de Dados da Conta',
+  ACCOUNTS_BALANCES: 'Saldo da Conta',
+  ACCOUNTS_LIMITS: 'Limites da Conta',
+  ACCOUNTS_TRANSACTIONS: 'Extrato e Movimentações Financeiras',
   ACCOUNTS_READ: 'Consulta de Dados da Conta',
   BALANCES_READ: 'Saldo Consolidado em Tempo Real',
   TRANSACTIONS_READ: 'Extrato e Movimentações Financeiras'

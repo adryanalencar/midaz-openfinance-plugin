@@ -3,38 +3,60 @@ package query
 import (
 	"context"
 	"time"
+
+	"github.com/LerianStudio/midaz-plugin-openfinance/internal/domain"
+)
+
+// Sync status values.
+const (
+	SyncStatusHealthy  = "healthy"
+	SyncStatusDegraded = "degraded" // the last sync of at least one connection failed
 )
 
 // SyncStatusDTO represents the high-level health and metrics of Open Finance synchronization.
 type SyncStatusDTO struct {
-	Status                    string    `json:"status"`
-	Provider                  string    `json:"provider"`
-	AccountsTracked           int       `json:"accountsTracked"`
-	TotalTransactionsIngested int       `json:"totalTransactionsIngested"`
-	FailedTransactions        int       `json:"failedTransactions"`
-	LastSyncAt                time.Time `json:"lastSyncAt"`
+	Status                    string     `json:"status"`
+	Provider                  string     `json:"provider"`
+	AccountsTracked           int        `json:"accountsTracked"`
+	TotalTransactionsIngested int        `json:"totalTransactionsIngested"`
+	FailedConnections         int        `json:"failedConnections"`
+	LastSyncAt                *time.Time `json:"lastSyncAt,omitempty"` // absent until the first sync
 }
 
 // GetSyncStatusUseCase queries the current operational status.
 type GetSyncStatusUseCase struct {
 	providerName string
+	repo         domain.OverviewRepository
 }
 
-// NewGetSyncStatusUseCase creates a new GetSyncStatusUseCase.
-func NewGetSyncStatusUseCase(providerName string) *GetSyncStatusUseCase {
+// NewGetSyncStatusUseCase creates a new GetSyncStatusUseCase. repo is nil when the database is unavailable.
+func NewGetSyncStatusUseCase(providerName string, repo domain.OverviewRepository) *GetSyncStatusUseCase {
 	return &GetSyncStatusUseCase{
 		providerName: providerName,
+		repo:         repo,
 	}
 }
 
-// Execute returns the synchronization status snapshot.
+// Execute returns the synchronization status computed from what is stored.
 func (uc *GetSyncStatusUseCase) Execute(ctx context.Context) (*SyncStatusDTO, error) {
+	if uc.repo == nil {
+		return nil, ErrStorageUnavailable
+	}
+	summary, err := uc.repo.GetSyncSummary(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	status := SyncStatusHealthy
+	if summary.FailedConnections > 0 {
+		status = SyncStatusDegraded
+	}
 	return &SyncStatusDTO{
-		Status:                    "healthy",
+		Status:                    status,
 		Provider:                  uc.providerName,
-		AccountsTracked:           1,
-		TotalTransactionsIngested: 0,
-		FailedTransactions:        0,
-		LastSyncAt:                time.Now().UTC(),
+		AccountsTracked:           summary.AccountsTracked,
+		TotalTransactionsIngested: summary.TotalTransactions,
+		FailedConnections:         summary.FailedConnections,
+		LastSyncAt:                summary.LastSyncAt,
 	}, nil
 }

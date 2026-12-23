@@ -65,12 +65,14 @@ func (i *TransactionIngestor) Ingest(ctx context.Context, conn *domain.BankConne
 	}
 
 	now := time.Now().UTC()
+	txCopy := tx
 	record := &domain.ProcessedTransaction{
 		ConnectionID:      conn.ID,
 		BankTransactionID: tx.ID,
 		Amount:            tx.Amount,
 		CreditDebit:       string(tx.CreditDebitType),
 		BookingDate:       tx.BookingDateTime,
+		Transaction:       &txCopy, // held lines are posted from it later, and the statement shows its description
 		SyncedAt:          now,
 	}
 
@@ -78,9 +80,7 @@ func (i *TransactionIngestor) Ingest(ctx context.Context, conn *domain.BankConne
 		if i.storage == nil {
 			return "", fmt.Errorf("ingest: cannot hold %s for reconciliation without storage", tx.ID)
 		}
-		txCopy := tx
 		record.Status = domain.TxStatusAwaitingReconciliation
-		record.Transaction = &txCopy
 		if err := i.storage.RecordProcessedTransaction(ctx, record); err != nil {
 			return "", fmt.Errorf("ingest: failed to hold %s for reconciliation: %w", tx.ID, err)
 		}

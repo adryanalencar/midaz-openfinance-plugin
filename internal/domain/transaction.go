@@ -47,4 +47,6 @@ type BankAccount struct {
 	CheckDigit  string `json:"checkDigit"`
 	Type        string `json:"type"`
 	Currency    string `json:"currency"`
+
+	Balance *decimal.Decimal `json:"balance,omitempty"` // nil when the provider does not inform it
 }

@@ -173,3 +173,57 @@ func (s *MemStore) ResolveHeldTransaction(_ context.Context, bankTxID, status, c
 	tx.Status, tx.MidazTransactionCode, tx.SourceAccountAlias, tx.ResolvedAt = status, code, source, &now
 	return true, nil
 }
+
+func (s *MemStore) ListConnections(_ context.Context) ([]domain.ConnectionOverview, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := []domain.ConnectionOverview{}
+	for _, c := range s.Connections {
+		o := domain.ConnectionOverview{
+			ID: c.ID, Provider: c.Provider, BankName: c.BankCompe, BankAccountID: c.BankAccountID,
+			MidazAccountAlias: c.MidazAccountAlias, MotherAccountAlias: c.MotherAccountAlias,
+			ReconciliationEnabled: c.ReconciliationEnabled, ConsentID: c.ConsentID,
+			Status: c.Status, CreatedAt: c.CreatedAt,
+		}
+		if cp := s.Checkpoints[c.ID]; cp != nil {
+			o.LastSyncStatus = cp.Status
+			if cp.Status == "SUCCESS" {
+				at := cp.LastSyncedAt
+				o.LastSyncAt = &at
+			}
+		}
+		out = append(out, o)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	return out, nil
+}
+
+func (s *MemStore) ListStatement(_ context.Context, f domain.StatementFilter) ([]domain.StatementLine, int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := []domain.StatementLine{}
+	for _, tx := range s.Txs {
+		if f.ConnectionID == "" || tx.ConnectionID == f.ConnectionID {
+			out = append(out, domain.StatementLine{ProcessedTransaction: *tx, BankName: s.Connections[tx.ConnectionID].BankCompe})
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].BookingDate.After(out[j].BookingDate) })
+	total := len(out)
+	out = out[min(f.Offset, total):]
+	if f.Limit > 0 {
+		out = out[:min(f.Limit, len(out))]
+	}
+	return out, total, nil
+}
+
+func (s *MemStore) GetSyncSummary(_ context.Context) (*domain.SyncSummary, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	sum := &domain.SyncSummary{AccountsTracked: len(s.Connections), TotalTransactions: len(s.Txs)}
+	for _, cp := range s.Checkpoints {
+		if cp.Status == "FAILED" {
+			sum.FailedConnections++
+		}
+	}
+	return sum, nil
+}

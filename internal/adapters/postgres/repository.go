@@ -332,17 +332,19 @@ type rowScanner interface {
 	Scan(dest ...any) error
 }
 
-func scanProcessedTransaction(row rowScanner) (*domain.ProcessedTransaction, error) {
+// scanProcessedTransaction reads processedTxColumns, plus any extra column selected after them.
+func scanProcessedTransaction(row rowScanner, extra ...any) (*domain.ProcessedTransaction, error) {
 	var tx domain.ProcessedTransaction
 	var midazCode, sourceAlias sql.NullString
 	var amount string
 	var bookingDate, resolvedAt sql.NullTime
 	var payload []byte
 
-	if err := row.Scan(
+	dest := append([]any{
 		&tx.ID, &tx.ConnectionID, &tx.BankTransactionID, &midazCode, &amount, &tx.CreditDebit,
 		&tx.Status, &sourceAlias, &bookingDate, &payload, &tx.SyncedAt, &resolvedAt,
-	); err != nil {
+	}, extra...)
+	if err := row.Scan(dest...); err != nil {
 		return nil, err
 	}
 

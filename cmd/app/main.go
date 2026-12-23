@@ -38,6 +38,7 @@ func main() {
 	// 4. Initialize PostgreSQL Database, Run Migrations & Setup Repository
 	var storageRepo domain.StorageRepository
 	var heldStorage command.HeldStorage
+	var overviewRepo domain.OverviewRepository
 	db, err := postgres.ConnectPostgres(cfg.PostgreSQLDSN())
 	if err != nil {
 		logger.Warnf("PostgreSQL database connection deferred: %v", err)
@@ -62,6 +63,7 @@ func main() {
 		pgRepo := postgres.NewPostgresRepository(db)
 		storageRepo = pgRepo
 		heldStorage = pgRepo
+		overviewRepo = pgRepo
 	}
 
 	// 5. Initialize Provider (openfinance direct or pluggy aggregator)
@@ -78,7 +80,8 @@ func main() {
 
 	// 8. Initialize CQRS Application Services
 	syncTransactionsCmd := command.NewSyncTransactionsUseCase(provider, midazClient, storageRepo)
-	getSyncStatusQuery := query.NewGetSyncStatusUseCase(provider.GetName())
+	getSyncStatusQuery := query.NewGetSyncStatusUseCase(provider.GetName(), overviewRepo)
+	overviewQuery := query.NewOverviewUseCase(overviewRepo, provider, logger)
 
 	// 9. Setup Background Autonomous Sync Worker
 	var syncWorker *workers.SyncWorker
@@ -113,6 +116,7 @@ func main() {
 	motherAccountHandler := httpIn.NewMotherAccountHandler(midazClient)
 	router := httpIn.NewRouter(manifestHandler, syncHandler, webhookHandler, pluggyHandler, internalHandler)
 	motherAccountHandler.Register(router)
+	httpIn.NewOverviewHandler(overviewQuery).Register(router)
 
 	// 11. Start Service with graceful shutdown
 	service := &bootstrap.Service{
