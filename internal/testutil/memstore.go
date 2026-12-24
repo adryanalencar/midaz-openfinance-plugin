@@ -233,7 +233,7 @@ func (s *MemStore) ListConnections(_ context.Context, companyID string) ([]domai
 			continue
 		}
 		o := domain.ConnectionOverview{
-			ID: c.ID, Provider: c.Provider, BankName: c.BankCompe, BankAccountID: c.BankAccountID,
+			ID: c.ID, CompanyID: c.CompanyID, Provider: c.Provider, BankName: c.BankCompe, BankAccountID: c.BankAccountID,
 			MidazAccountAlias: c.MidazAccountAlias, MotherAccountAlias: c.MotherAccountAlias,
 			ReconciliationEnabled: c.ReconciliationEnabled, ConsentID: c.ConsentID,
 			Status: c.Status, CreatedAt: c.CreatedAt,
@@ -249,6 +249,25 @@ func (s *MemStore) ListConnections(_ context.Context, companyID string) ([]domai
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
 	return out, nil
+}
+
+func (s *MemStore) ListLineChanges(_ context.Context, since time.Time, afterID string, limit int) ([]domain.StatementLine, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := []domain.StatementLine{}
+	for id, tx := range s.Txs {
+		c := s.Connections[tx.ConnectionID]
+		if c.CompanyID != "" && !strings.HasPrefix(id, domain.OpeningBalancePrefix) && (tx.SyncedAt.After(since) || tx.SyncedAt.Equal(since) && id > afterID) {
+			out = append(out, domain.StatementLine{ProcessedTransaction: *tx, BankName: c.BankCompe, CompanyID: c.CompanyID})
+		}
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if !out[i].SyncedAt.Equal(out[j].SyncedAt) {
+			return out[i].SyncedAt.Before(out[j].SyncedAt)
+		}
+		return out[i].BankTransactionID < out[j].BankTransactionID
+	})
+	return out[:min(limit, len(out))], nil
 }
 
 func (s *MemStore) ListStatement(_ context.Context, f domain.StatementFilter) ([]domain.StatementLine, *domain.StatementTotals, error) {

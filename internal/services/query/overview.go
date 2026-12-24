@@ -100,7 +100,7 @@ func (uc *OverviewUseCase) ListAccounts(ctx context.Context, companyID string) (
 
 	byID := map[string]domain.BankAccount{}
 	var mu sync.Mutex
-	uc.forEachConsent(ctx, conns, func(ctx context.Context, consentID string) error {
+	uc.forEachConsent(ctx, detailsTimeout, conns, func(ctx context.Context, consentID string) error {
 		accounts, err := uc.details.ListAccounts(ctx, consentID)
 		if err != nil {
 			return err
@@ -145,7 +145,7 @@ func (uc *OverviewUseCase) ListConsents(ctx context.Context, companyID string) (
 
 	byConsent := map[string]*domain.BankConsent{}
 	var mu sync.Mutex
-	uc.forEachConsent(ctx, conns, func(ctx context.Context, consentID string) error {
+	uc.forEachConsent(ctx, detailsTimeout, conns, func(ctx context.Context, consentID string) error {
 		consent, err := uc.details.GetConsent(ctx, consentID)
 		if err != nil {
 			return err
@@ -246,8 +246,8 @@ func (uc *OverviewUseCase) canDescribe(c domain.ConnectionOverview) bool {
 
 // forEachConsent calls the provider once per distinct consent. A provider failure is logged and only
 // leaves the live fields empty: the stored connections must still be listed when the bank is down.
-func (uc *OverviewUseCase) forEachConsent(ctx context.Context, conns []domain.ConnectionOverview, fn func(context.Context, string) error) {
-	ctx, cancel := context.WithTimeout(ctx, detailsTimeout)
+func (uc *OverviewUseCase) forEachConsent(ctx context.Context, timeout time.Duration, conns []domain.ConnectionOverview, fn func(context.Context, string) error) {
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
 	var wg sync.WaitGroup

@@ -518,6 +518,8 @@ curl -X POST http://localhost:8085/v1/sync \
 | Method | Endpoint | Description |
 | :--- | :--- | :--- |
 | `POST` | `/v1/internal/transactions/mark-processed` | Internal (token): records that a held bank line was settled elsewhere (e.g. receivables plugin settlement). |
+| `GET` | `/v1/internal/transactions/changes?since=&afterId=&limit=` | Internal (token): bank lines of every company, oldest ingestion first, without opening balances. `since` and `afterId` are the `syncedAt` and `id` of the last line read. |
+| `GET` | `/v1/internal/loans?companyId=` | Internal (token): credit contracts read live from the provider (Pluggy `GET /loans`). `failed` counts the authorizations that did not answer, such as the ones without loans. |
 
 #### Handshake Payload:
 ```json
