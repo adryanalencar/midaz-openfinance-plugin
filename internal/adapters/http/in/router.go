@@ -30,7 +30,7 @@ func NewRouter(mh *ManifestHandler, sh *SyncHandler, wh *WebhookHandler, ph *Plu
 	}
 
 	// Core API Group
-	v1 := app.Group("/v1")
+	v1 := app.Group("/v1", refuseNUL)
 
 	// Internal endpoints for the external reconciler and the receivables plugin
 	internal := v1.Group("/internal", RequireInternalToken(internalToken))

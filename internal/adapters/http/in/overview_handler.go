@@ -127,9 +127,8 @@ func parseCount(raw string) (int, error) {
 }
 
 func overviewError(c *fiber.Ctx, err error) error {
-	status := fiber.StatusInternalServerError
 	if errors.Is(err, query.ErrStorageUnavailable) {
-		status = fiber.StatusServiceUnavailable
+		return c.Status(fiber.StatusServiceUnavailable).JSON(fiber.Map{"error": err.Error()})
 	}
-	return c.Status(status).JSON(fiber.Map{"error": err.Error()})
+	return fail(c, err, fiber.StatusInternalServerError)
 }

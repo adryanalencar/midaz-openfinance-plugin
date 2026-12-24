@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -28,6 +29,12 @@ const (
 	ItemStatusLoginError       ItemStatus = "LOGIN_ERROR"
 	ItemStatusOutdated         ItemStatus = "OUTDATED"
 )
+
+// ErrItemNotFound is returned when Pluggy does not know the item.
+var ErrItemNotFound = errors.New("pluggy: item not found")
+
+// ErrUntrustedLink is returned when a transactions link does not lead to the Pluggy API.
+var ErrUntrustedLink = errors.New("pluggy: refusing transactions link")
 
 // ConnectTokenOptions defines configuration options for launching the Connect Widget.
 type ConnectTokenOptions struct {
@@ -211,6 +218,9 @@ func (c *PluggyClient) GetItem(ctx context.Context, itemID string) (*PluggyItem,
 	}
 	defer resp.Body.Close()
 
+	if resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusBadRequest { // 400: not an id of Pluggy
+		return nil, fmt.Errorf("%w: status %d", ErrItemNotFound, resp.StatusCode)
+	}
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("pluggy get item failed: status %d", resp.StatusCode)
 	}
@@ -651,10 +661,10 @@ func (c *PluggyClient) ensurePluggyURL(raw string) error {
 	}
 	u, err := url.Parse(raw)
 	if err != nil {
-		return fmt.Errorf("pluggy: invalid transactions link")
+		return fmt.Errorf("%w: invalid URL", ErrUntrustedLink)
 	}
 	if !strings.EqualFold(u.Scheme, base.Scheme) || !strings.EqualFold(u.Host, base.Host) || u.User != nil {
-		return fmt.Errorf("pluggy: refusing transactions link outside %s", base.Host)
+		return fmt.Errorf("%w: only %s is accepted", ErrUntrustedLink, base.Host)
 	}
 	return nil
 }

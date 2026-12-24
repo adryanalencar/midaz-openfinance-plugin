@@ -45,7 +45,7 @@ func (h *InternalHandler) ListAwaitingReconciliation(c *fiber.Ctx) error {
 		Offset:       offset,
 	})
 	if err != nil {
-		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return fail(c, err, fiber.StatusInternalServerError)
 	}
 
 	return c.Status(fiber.StatusOK).JSON(fiber.Map{
@@ -76,7 +76,7 @@ func (h *InternalHandler) GetConnection(c *fiber.Ctx) error {
 
 	conn, err := h.storage.FindConnectionByID(c.Context(), c.Params("connectionId"))
 	if err != nil {
-		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return fail(c, err, fiber.StatusInternalServerError)
 	}
 	if conn == nil {
 		return c.Status(fiber.StatusNotFound).JSON(fiber.Map{"error": "bank connection not found"})
@@ -169,11 +169,9 @@ func (h *InternalHandler) MarkProcessed(c *fiber.Ctx) error {
 
 func resolveError(c *fiber.Ctx, err error, tx *domain.ProcessedTransaction) error {
 	switch {
-	case errors.Is(err, command.ErrHeldTxNotFound):
-		return c.Status(fiber.StatusNotFound).JSON(fiber.Map{"error": err.Error()})
 	case errors.Is(err, command.ErrHeldTxNotAwaiting), errors.Is(err, command.ErrHeldTxConflict):
 		return c.Status(fiber.StatusConflict).JSON(fiber.Map{"error": err.Error(), "transaction": tx})
 	default:
-		return c.Status(fiber.StatusBadGateway).JSON(fiber.Map{"error": err.Error()})
+		return fail(c, err, fiber.StatusBadGateway)
 	}
 }
