@@ -68,6 +68,8 @@ func (o *outside) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		case r.URL.Path == "/accounts":
 			item := r.URL.Query().Get("itemId")
 			answer(200, map[string]any{"results": []any{map[string]any{"id": "acc-" + item, "name": "Conta", "number": item, "agency": "1", "type": "BANK", "currencyCode": "BRL", "balance": 1000}}})
+		case r.URL.Path == "/loans":
+			answer(200, map[string]any{"page": 1, "totalPages": 1, "results": []any{map[string]any{"id": "loan-" + r.URL.Query().Get("itemId"), "productName": "Giro", "kind": "LOAN", "contractAmount": 1000}}})
 		case r.URL.Path == "/v2/transactions":
 			answer(200, map[string]any{"results": o.lines})
 		case !known:

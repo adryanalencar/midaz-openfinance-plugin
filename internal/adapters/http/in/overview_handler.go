@@ -23,6 +23,10 @@ func NewOverviewHandler(overview *query.OverviewUseCase) *OverviewHandler {
 
 // Register adds the handler routes to the app.
 func (h *OverviewHandler) Register(app *fiber.App) {
+	// For internal services, over every company: the group in NewRouter already asked for the internal token.
+	app.Get("/v1/internal/transactions/changes", h.ListLineChanges)
+	app.Get("/v1/internal/loans", h.ListLoans)
+
 	app.Get("/v1/accounts", h.ListAccounts)
 	app.Get("/v1/consents", h.ListConsents)
 	app.Get("/v1/transactions", h.ListTransactions)
@@ -108,6 +112,36 @@ func (h *OverviewHandler) ListTransactions(c *fiber.Ctx) error {
 	return c.Status(fiber.StatusOK).JSON(fiber.Map{
 		"items": items, "count": len(items), "total": totals.Count, "credit": totals.Credit, "debit": totals.Debit,
 	})
+}
+
+// ListLineChanges lets another service follow the statement of every company. since is the syncedAt, and afterId the id, of
+// the last line it read.
+func (h *OverviewHandler) ListLineChanges(c *fiber.Ctx) error {
+	var since time.Time
+	if raw := c.Query("since"); raw != "" {
+		var err error
+		if since, err = time.Parse(time.RFC3339Nano, raw); err != nil {
+			return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "since must be an RFC 3339 time"})
+		}
+	}
+	limit, err := parseCount(c.Query("limit"))
+	if err != nil {
+		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "limit must be a non-negative integer"})
+	}
+	items, err := h.overview.ListLineChanges(c.Context(), since, c.Query("afterId"), limit)
+	if err != nil {
+		return overviewError(c, err)
+	}
+	return c.Status(fiber.StatusOK).JSON(fiber.Map{"items": items})
+}
+
+// ListLoans returns the credit contracts the banks tell about, of one company or of all.
+func (h *OverviewHandler) ListLoans(c *fiber.Ctx) error {
+	items, failed, err := h.overview.ListLoans(c.Context(), c.Query("companyId"))
+	if err != nil {
+		return overviewError(c, err)
+	}
+	return c.Status(fiber.StatusOK).JSON(fiber.Map{"items": items, "failed": failed})
 }
 
 func parseDay(raw string) (*time.Time, error) {

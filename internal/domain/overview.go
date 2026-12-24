@@ -10,6 +10,7 @@ import (
 // ConnectionOverview is the read model of a bank connection. Tokens are never loaded into it.
 type ConnectionOverview struct {
 	ID                    string
+	CompanyID             string // empty for connections created before companies existed
 	Provider              string
 	BankName              string
 	BankAccountID         string
@@ -46,7 +47,8 @@ type StatementTotals struct {
 // StatementLine is an ingested bank line plus the bank it came from.
 type StatementLine struct {
 	ProcessedTransaction
-	BankName string
+	BankName  string
+	CompanyID string // only in ListLineChanges
 }
 
 // SyncSummary aggregates what was ingested so far across all connections.
@@ -63,6 +65,8 @@ type OverviewRepository interface {
 	ListConnections(ctx context.Context, companyID string) ([]ConnectionOverview, error)
 	// ListStatement returns one page of bank lines, newest first, and the totals of the filter.
 	ListStatement(ctx context.Context, filter StatementFilter) ([]StatementLine, *StatementTotals, error)
+	// ListLineChanges returns the lines of every company ingested after (since, afterID), oldest first, without the opening balances.
+	ListLineChanges(ctx context.Context, since time.Time, afterID string, limit int) ([]StatementLine, error)
 	GetSyncSummary(ctx context.Context, companyID string) (*SyncSummary, error)
 }
 

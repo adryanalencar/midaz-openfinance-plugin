@@ -3,6 +3,7 @@ package endpoints
 import (
 	"fmt"
 	"net/http"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -89,6 +90,25 @@ func TestEveryRouteWorks(t *testing.T) {
 		return len(items(e.call(s.company, "GET", "/v1/transactions?type=debit&q=linha", "", 200))) == 2
 	}, 5*time.Second, 20*time.Millisecond)
 	e.call(s.company, "GET", "/v1/sync/status", "", 200)
+
+	loans := items(e.call("", "GET", "/v1/internal/loans?companyId="+s.company, "", 200))
+	require.Len(t, loans, 1)
+	require.Equal(t, s.company, field(loans[0], "companyId"))
+	require.Equal(t, "Banco Teste", field(loans[0], "bank"))
+	require.Empty(t, items(e.call("", "GET", "/v1/internal/loans?companyId="+uuid.NewString(), "", 200)))
+
+	// Read one at a time, the four lines come once each, without the opening balance.
+	seen, next := []string{}, ""
+	for {
+		page := items(e.call("", "GET", "/v1/internal/transactions/changes?limit=1"+next, "", 200))
+		if len(page) == 0 {
+			break
+		}
+		seen = append(seen, field(page[0], "id"))
+		require.Equal(t, s.company, field(page[0], "companyId"))
+		next = "&afterId=" + field(page[0], "id") + "&since=" + url.QueryEscape(field(page[0], "syncedAt"))
+	}
+	require.ElementsMatch(t, []string{"L1", "L2", "L3", "L4"}, seen)
 	e.call(s.company, "DELETE", "/v1/connections/"+s.connection, "", 204)
 
 	for _, route := range e.routes() {
@@ -134,7 +154,7 @@ func TestBadInputIsNeverAServerError(t *testing.T) {
 
 	ids := []string{"x", uuid.NewString(), "%00", "%ff", strings.Repeat("9", 300)}
 	values := append([]string{"-1", "99999999999999999999", "0000-00-00", "0000-01-01", "9999-12-31", "2026-02-30", "'"}, ids...)
-	params := []string{"connectionId", "type", "q", "from", "to", "limit", "offset"}
+	params := []string{"connectionId", "type", "q", "from", "to", "limit", "offset", "since", "afterId", "companyId"}
 	long := strings.Repeat("a", 1000)
 	bodies := []string{"", "{", "[]", "null", `"x"`, "{}", `{"itemId":"\u0000"}`, `{"itemId":"x","accountId":"x"}`,
 		`{"itemId":"x","accountId":"x","newMotherAccount":{"name":"Loja","document":"11222333000181"}}`,
