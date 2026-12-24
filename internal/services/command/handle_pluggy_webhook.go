@@ -2,6 +2,7 @@ package command
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -11,6 +12,9 @@ import (
 	"github.com/LerianStudio/midaz-plugin-openfinance/internal/bootstrap"
 	"github.com/LerianStudio/midaz-plugin-openfinance/internal/domain"
 )
+
+// ErrWebhookUnauthorized is returned when the event is of another Pluggy application.
+var ErrWebhookUnauthorized = errors.New("unauthorized webhook")
 
 // HandlePluggyWebhookUseCase processes event notifications from the Pluggy platform.
 type HandlePluggyWebhookUseCase struct {
@@ -45,7 +49,7 @@ func NewHandlePluggyWebhookUseCase(
 func (uc *HandlePluggyWebhookUseCase) Execute(ctx context.Context, event *pluggy.WebhookEvent) error {
 	// 1. Security Check: Validate Client ID
 	if uc.cfg.PluggyClientID != "" && event.ClientID != "" && event.ClientID != uc.cfg.PluggyClientID {
-		return fmt.Errorf("unauthorized webhook client_id: %s", event.ClientID)
+		return fmt.Errorf("%w client_id: %s", ErrWebhookUnauthorized, event.ClientID)
 	}
 
 	uc.logger.Infof("Processing Pluggy webhook event: %s (eventId: %s, itemId: %s)", event.Event, event.EventID, event.ItemID)

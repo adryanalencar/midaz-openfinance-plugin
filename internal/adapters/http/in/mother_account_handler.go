@@ -36,9 +36,7 @@ func (h *MotherAccountHandler) ListMotherAccounts(c *fiber.Ctx) error {
 
 	accounts, err := h.midazClient.ListMotherAccounts(c.Context(), callerCompany(c))
 	if err != nil {
-		return c.Status(fiber.StatusBadGateway).JSON(fiber.Map{
-			"error": err.Error(),
-		})
+		return fail(c, err, fiber.StatusBadGateway)
 	}
 
 	return c.Status(fiber.StatusOK).JSON(fiber.Map{

@@ -119,6 +119,13 @@ func (uc *ResolveHeldTransactionUseCase) MarkSettled(ctx context.Context, in Mar
 		if in.ConnectionID == "" {
 			return nil, ErrHeldTxNotFound
 		}
+		conn, err := uc.storage.FindConnectionByID(ctx, in.ConnectionID)
+		if err != nil {
+			return nil, err
+		}
+		if conn == nil {
+			return nil, fmt.Errorf("%w: connection %s", ErrNotFound, in.ConnectionID)
+		}
 		if err := uc.storage.RecordProcessedTransaction(ctx, &domain.ProcessedTransaction{
 			ConnectionID:         in.ConnectionID,
 			BankTransactionID:    in.BankTransactionID,

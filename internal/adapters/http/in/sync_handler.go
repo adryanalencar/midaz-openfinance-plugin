@@ -90,7 +90,7 @@ func (h *SyncHandler) TriggerSync(c *fiber.Ctx) error {
 			return c.Status(fiber.StatusNotFound).JSON(fiber.Map{"error": err.Error()})
 		}
 		if err != nil {
-			return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+			return fail(c, err, fiber.StatusInternalServerError)
 		}
 	}
 
@@ -126,11 +126,7 @@ func (h *SyncHandler) GetStatus(c *fiber.Ctx) error {
 		return c.Status(fiber.StatusServiceUnavailable).JSON(fiber.Map{"error": err.Error()})
 	}
 	if err != nil {
-		// Don't mask the failure with placeholder metrics.
-		h.logger.Errorf("Failed to compute sync status: %v", err)
-		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{
-			"error": "failed to compute sync status: " + err.Error(),
-		})
+		return fail(c, err, fiber.StatusInternalServerError) // don't mask the failure with placeholder metrics
 	}
 	return c.Status(fiber.StatusOK).JSON(status)
 }

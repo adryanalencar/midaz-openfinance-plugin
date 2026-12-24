@@ -2,6 +2,7 @@ package in
 
 import (
 	"encoding/json"
+	"errors"
 	"time"
 
 	"github.com/LerianStudio/midaz-plugin-openfinance/internal/adapters/providers/pluggy"
@@ -59,9 +60,10 @@ func (h *WebhookHandler) HandlePluggyWebhook(c *fiber.Ctx) error {
 
 	if h.pluggyWebhookCmd != nil {
 		if err := h.pluggyWebhookCmd.Execute(c.Context(), &event); err != nil {
-			return c.Status(fiber.StatusUnauthorized).JSON(fiber.Map{
-				"error": err.Error(),
-			})
+			if errors.Is(err, command.ErrWebhookUnauthorized) {
+				return c.Status(fiber.StatusUnauthorized).JSON(fiber.Map{"error": err.Error()})
+			}
+			return fail(c, err, fiber.StatusInternalServerError)
 		}
 	}
 

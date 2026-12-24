@@ -81,9 +81,7 @@ func (h *PluggyHandler) CreateConnectToken(c *fiber.Ctx) error {
 
 	resp, err := h.pluggyClient.CreateConnectToken(c.Context(), &req)
 	if err != nil {
-		return c.Status(fiber.StatusBadGateway).JSON(fiber.Map{
-			"error": err.Error(),
-		})
+		return fail(c, err, fiber.StatusBadGateway)
 	}
 
 	return c.Status(fiber.StatusOK).JSON(resp)
@@ -166,9 +164,7 @@ func (h *PluggyHandler) ListItemAccounts(c *fiber.Ctx) error {
 
 	accounts, err := h.pluggyClient.ListAccounts(c.Context(), itemID)
 	if err != nil {
-		return c.Status(fiber.StatusBadGateway).JSON(fiber.Map{
-			"error": "failed to list accounts from Pluggy: " + err.Error(),
-		})
+		return itemError(c, err)
 	}
 
 	institution := ""
@@ -198,12 +194,7 @@ func (h *PluggyHandler) companyItem(c *fiber.Ctx, itemID string) (*pluggy.Pluggy
 }
 
 func itemError(c *fiber.Ctx, err error) error {
-	if errors.Is(err, command.ErrNotFound) {
-		return c.Status(fiber.StatusNotFound).JSON(fiber.Map{"error": err.Error()})
-	}
-	return c.Status(fiber.StatusBadGateway).JSON(fiber.Map{
-		"error": "Pluggy request failed: " + err.Error(),
-	})
+	return fail(c, err, fiber.StatusBadGateway)
 }
 
 // CreateConnection registers a new bank connection from the Pluggy Connect Widget.
@@ -233,9 +224,7 @@ func (h *PluggyHandler) CreateConnection(c *fiber.Ctx) error {
 
 	result, err := h.createConnectionCmd.Execute(c.Context(), &cmd)
 	if err != nil {
-		return c.Status(connectionErrorStatus(err)).JSON(fiber.Map{
-			"error": err.Error(),
-		})
+		return fail(c, err, connectionErrorStatus(err))
 	}
 
 	if h.syncNow != nil {
