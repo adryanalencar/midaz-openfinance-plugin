@@ -81,7 +81,7 @@ func main() {
 	// 8. Initialize CQRS Application Services
 	syncTransactionsCmd := command.NewSyncTransactionsUseCase(provider, midazClient, storageRepo)
 	getSyncStatusQuery := query.NewGetSyncStatusUseCase(provider.GetName(), overviewRepo)
-	overviewQuery := query.NewOverviewUseCase(overviewRepo, provider, logger)
+	overviewQuery := query.NewOverviewUseCase(overviewRepo, midazClient, provider, logger)
 
 	// 9. Setup Background Autonomous Sync Worker
 	var syncWorker *workers.SyncWorker
@@ -113,7 +113,7 @@ func main() {
 	syncHandler := httpIn.NewSyncHandler(syncTransactionsCmd, getSyncStatusQuery).WithLogger(logger)
 	var resolveHeldCmd *command.ResolveHeldTransactionUseCase
 	if heldStorage != nil {
-		resolveHeldCmd = command.NewResolveHeldTransactionUseCase(heldStorage, midazClient)
+		resolveHeldCmd = command.NewResolveHeldTransactionUseCase(heldStorage)
 	}
 	internalHandler := httpIn.NewInternalHandler(heldStorage, resolveHeldCmd)
 	motherAccountHandler := httpIn.NewMotherAccountHandler(midazClient)

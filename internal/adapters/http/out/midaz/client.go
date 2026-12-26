@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/LerianStudio/midaz-plugin-openfinance/internal/bootstrap"
@@ -52,6 +53,7 @@ func TransactionCode(tx domain.BankTransaction) string {
 type Client struct {
 	cfg        *bootstrap.Config
 	httpClient *http.Client
+	accountIDs sync.Map // Midaz id by alias
 }
 
 // NewMidazClient initializes the Midaz API client.
@@ -66,32 +68,23 @@ func NewMidazClient(cfg *bootstrap.Config) *Client {
 
 // PostDoubleEntryTransaction posts an inflow or outflow transaction to Midaz balancing against @external/BRL,
 // the single external account Midaz creates itself. The origin is carried in metadata ("origin", "provider").
-// counterpartAlias optionally replaces @external/BRL: the Arcv reconciler uses it to post a held deposit
-// with the receivables account as its source.
-func (c *Client) PostDoubleEntryTransaction(ctx context.Context, tx domain.BankTransaction, targetAccountAlias string, counterpartAlias ...string) error {
+// It carries the date of the bank, and the leg of the bank account says which bank line it is: ListBankLines reads the statement from there.
+func (c *Client) PostDoubleEntryTransaction(ctx context.Context, tx domain.BankTransaction, targetAccountAlias string) error {
 	url := fmt.Sprintf("%s/v1/organizations/%s/ledgers/%s/transactions/json",
 		c.cfg.MidazTransactionURL, c.cfg.MidazOrganizationID, c.cfg.MidazLedgerID)
 
-	clearingAlias := domain.ExternalBRLAccountAlias
-	if len(counterpartAlias) > 0 && strings.TrimSpace(counterpartAlias[0]) != "" {
-		clearingAlias = strings.TrimSpace(counterpartAlias[0])
-	}
+	amount := map[string]any{"asset": "BRL", "value": tx.Amount.StringFixed(2)}
+	bank := map[string]any{"accountAlias": targetAccountAlias, "amount": amount, "metadata": lineMetadata(tx)}
+	external := map[string]any{"accountAlias": domain.ExternalBRLAccountAlias, "amount": amount}
 
-	var sourceAlias, destAlias string
-
-	if tx.CreditDebitType == domain.CreditDebitCredit {
-		// INFLOW: From @external/BRL TO target bank account
-		sourceAlias = clearingAlias
-		destAlias = targetAccountAlias
-	} else {
-		// OUTFLOW: From target bank account TO @external/BRL
-		sourceAlias = targetAccountAlias
-		destAlias = clearingAlias
+	from, to := external, bank // INFLOW
+	if tx.CreditDebitType != domain.CreditDebitCredit {
+		from, to = bank, external
 	}
 
 	payload := map[string]any{
 		"chartOfAccountsGroupName": "OPEN_FINANCE_SYNC",
-		"description":              tx.Description,
+		"description":              truncate(tx.Description, maxDescription),
 		"code":                     TransactionCode(tx),
 		"metadata": map[string]any{
 			"origin":             "openfinance",
@@ -104,30 +97,14 @@ func (c *Client) PostDoubleEntryTransaction(ctx context.Context, tx domain.BankT
 		"send": map[string]any{
 			"asset": "BRL",
 			// Midaz v3 takes send.value as a decimal string ("123.45") and rejects "scale" (0053).
-			"value": tx.Amount.StringFixed(2),
-			"source": map[string]any{
-				"from": []map[string]any{
-					{
-						"accountAlias": sourceAlias,
-						"amount": map[string]any{
-							"asset": "BRL",
-							"value": tx.Amount.StringFixed(2),
-						},
-					},
-				},
-			},
-			"distribute": map[string]any{
-				"to": []map[string]any{
-					{
-						"accountAlias": destAlias,
-						"amount": map[string]any{
-							"asset": "BRL",
-							"value": tx.Amount.StringFixed(2),
-						},
-					},
-				},
-			},
+			"value":      tx.Amount.StringFixed(2),
+			"source":     map[string]any{"from": []map[string]any{from}},
+			"distribute": map[string]any{"to": []map[string]any{to}},
 		},
+	}
+	// Midaz refuses a date in the future, which is what a clock a little behind the bank would send.
+	if date := tx.BookingDateTime.UTC(); !date.IsZero() && date.Before(time.Now()) {
+		payload["transactionDate"] = date.Format(time.RFC3339)
 	}
 
 	body, err := json.Marshal(payload)

@@ -192,36 +192,35 @@ func (s *MemStore) ListAwaitingReconciliation(_ context.Context, f domain.HeldTr
 	return out, nil
 }
 
-func (s *MemStore) ClaimHeldTransaction(_ context.Context, bankTxID string) (bool, error) {
+func (s *MemStore) ResolveHeldTransaction(_ context.Context, bankTxID, status, settlementCode string) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	tx, ok := s.Txs[bankTxID]
 	if !ok || tx.Status != domain.TxStatusAwaitingReconciliation {
 		return false, nil
 	}
-	tx.Status = domain.TxStatusPosting
-	return true, nil
-}
-
-func (s *MemStore) UnclaimHeldTransaction(_ context.Context, bankTxID string) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if tx, ok := s.Txs[bankTxID]; ok && tx.Status == domain.TxStatusPosting {
-		tx.Status = domain.TxStatusAwaitingReconciliation
-	}
-	return nil
-}
-
-func (s *MemStore) ResolveHeldTransaction(_ context.Context, bankTxID, status, code, source string) (bool, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	tx, ok := s.Txs[bankTxID]
-	if !ok || (tx.Status != domain.TxStatusAwaitingReconciliation && tx.Status != domain.TxStatusPosting) {
-		return false, nil
-	}
 	now := time.Now().UTC()
-	tx.Status, tx.MidazTransactionCode, tx.SourceAccountAlias, tx.ResolvedAt = status, code, source, &now
+	tx.Status, tx.SettlementCode, tx.ResolvedAt = status, settlementCode, &now
 	return true, nil
+}
+
+func (s *MemStore) ListUnpostedLines(context.Context) ([]domain.ProcessedTransaction, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var out []domain.ProcessedTransaction
+	for _, tx := range s.Txs {
+		if tx.Status == domain.TxStatusAwaitingReconciliation && tx.MidazTransactionCode == "" {
+			out = append(out, *tx)
+		}
+	}
+	return out, nil
+}
+
+func (s *MemStore) RecordPosted(_ context.Context, bankTxID, code, source string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.Txs[bankTxID].MidazTransactionCode, s.Txs[bankTxID].SourceAccountAlias = code, source
+	return nil
 }
 
 func (s *MemStore) ListConnections(_ context.Context, companyID string) ([]domain.ConnectionOverview, error) {
@@ -270,34 +269,16 @@ func (s *MemStore) ListLineChanges(_ context.Context, since time.Time, afterID s
 	return out[:min(limit, len(out))], nil
 }
 
-func (s *MemStore) ListStatement(_ context.Context, f domain.StatementFilter) ([]domain.StatementLine, *domain.StatementTotals, error) {
+func (s *MemStore) FindLines(_ context.Context, ids []string) (map[string]domain.ProcessedTransaction, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	out := []domain.StatementLine{}
-	totals := &domain.StatementTotals{}
-	for _, tx := range s.Txs {
-		direction := domain.CreditDebitType(tx.CreditDebit).Direction()
-		if (f.ConnectionID != "" && tx.ConnectionID != f.ConnectionID) || !s.visible(tx, f.CompanyID) ||
-			(f.Direction != "" && direction != f.Direction) ||
-			(f.Search != "" && (tx.Transaction == nil || !strings.Contains(strings.ToLower(tx.Transaction.Description+"\n"+tx.Transaction.CounterpartyName), strings.ToLower(f.Search)))) ||
-			(f.From != nil && tx.BookingDate.Before(*f.From)) || (f.To != nil && !tx.BookingDate.Before(f.To.AddDate(0, 0, 1))) {
-			continue
-		}
-		out = append(out, domain.StatementLine{ProcessedTransaction: *tx, BankName: s.Connections[tx.ConnectionID].BankCompe})
-		switch {
-		case direction == domain.DirectionDebit:
-			totals.Debit = totals.Debit.Add(tx.Amount.Abs())
-		case !strings.HasPrefix(tx.BankTransactionID, domain.OpeningBalancePrefix):
-			totals.Credit = totals.Credit.Add(tx.Amount.Abs())
+	out := map[string]domain.ProcessedTransaction{}
+	for _, id := range ids {
+		if tx, ok := s.Txs[id]; ok {
+			out[id] = *tx
 		}
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].BookingDate.After(out[j].BookingDate) })
-	totals.Count = len(out)
-	out = out[min(f.Offset, len(out)):]
-	if f.Limit > 0 {
-		out = out[:min(f.Limit, len(out))]
-	}
-	return out, totals, nil
+	return out, nil
 }
 
 func (s *MemStore) GetSyncSummary(_ context.Context, companyID string) (*domain.SyncSummary, error) {

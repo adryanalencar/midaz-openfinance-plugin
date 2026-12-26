@@ -13,7 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// shop is a company with one bank connected, whose credits wait for the reconciliation.
+// shop is a company with one bank connected, whose credits await the reconciliation.
 type shop struct {
 	*env
 	company, item, connection string
@@ -73,6 +73,7 @@ func TestEveryRouteWorks(t *testing.T) {
 	require.Equal(t, s.company, field(e.call("", "GET", "/v1/internal/connections/"+s.connection, "", 200), "companyId"))
 
 	s.bring(line("L1", 10, "CREDIT"), line("L2", 20, "CREDIT"), line("L3", 5, "DEBIT"))
+	require.Len(t, items(e.call(s.company, "GET", "/v1/transactions?type=credit&q=linha", "", 200)), 2, "deposits are in Midaz before they are reconciled")
 	require.Len(t, items(e.call(s.company, "GET", "/v1/transactions/awaiting-reconciliation", "", 200)), 2)
 	require.Len(t, items(e.call("", "GET", "/v1/internal/transactions/awaiting-reconciliation?connectionId="+s.connection, "", 200)), 2)
 	e.call("", "POST", "/v1/internal/transactions/L1/post", "", 200)
@@ -81,6 +82,9 @@ func TestEveryRouteWorks(t *testing.T) {
 	e.call("", "POST", "/v1/internal/transactions/mark-processed", processed, 200) // repeating is safe
 	require.Empty(t, items(e.call(s.company, "GET", "/v1/transactions/awaiting-reconciliation", "", 200)))
 	require.Len(t, items(e.call(s.company, "GET", "/v1/transactions?type=debit&q=linha", "", 200)), 1)
+	require.Len(t, items(e.call("", "GET", "/v1/internal/statement?q=linha&companyId="+s.company, "", 200)), 3)
+	require.Empty(t, items(e.call("", "GET", "/v1/internal/statement?companyId="+uuid.NewString(), "", 200)))
+	require.Equal(t, "Linha L1", field(e.call("", "GET", "/v1/internal/statement/L1", "", 200), "description"))
 
 	s.mu.Lock()
 	s.lines = append(s.lines, line("L4", 7, "DEBIT"))
@@ -219,7 +223,8 @@ func TestLedgerDownIsABadGateway(t *testing.T) {
 	e.setDown(true)
 	answer := e.call(s.company, "GET", "/v1/mother-accounts", "", http.StatusBadGateway)
 	assert.NotContains(t, strings.ToLower(field(answer, "error")), "midaz")
-	e.call("", "POST", "/v1/internal/transactions/L1/post", "", http.StatusBadGateway)
+	e.call(s.company, "GET", "/v1/transactions", "", http.StatusBadGateway)
+	e.call("", "GET", "/v1/internal/statement/L1", "", http.StatusBadGateway)
 	e.setDown(false)
 	e.call("", "POST", "/v1/internal/transactions/L1/post", "", 200)
 }

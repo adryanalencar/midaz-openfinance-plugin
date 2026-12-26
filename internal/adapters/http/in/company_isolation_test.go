@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/LerianStudio/midaz-plugin-openfinance/internal/adapters/http/out/midaz"
 	"github.com/LerianStudio/midaz-plugin-openfinance/internal/adapters/providers/pluggy"
@@ -27,16 +28,17 @@ const (
 	companyB         = "bbbbbbbb-0000-4000-8000-000000000001"
 )
 
-// twoCompaniesApp stores one connection and one held line per company, plus a connection created
+// twoCompaniesApp stores one connection and one line per company, plus a connection created
 // before companies existed. connectTokens receives what is sent to Pluggy.
 func twoCompaniesApp(t *testing.T, connectTokens *[]pluggy.ConnectTokenRequest) *fiber.App {
 	t.Helper()
-	store := testutil.NewMemStore()
+	store, statement := testutil.NewMemStore(), testutil.Statement{}
 	for id, company := range map[string]string{"a": companyA, "b": companyB, "old": ""} {
-		store.Connections["conn-"+id] = domain.BankConnection{ID: "conn-" + id, CompanyID: company, BankAccountID: "acc-" + id, BankCompe: "bank-" + id, ConsentID: "item-" + id, Status: "LOGIN_ERROR"}
+		store.Connections["conn-"+id] = domain.BankConnection{ID: "conn-" + id, CompanyID: company, BankAccountID: "acc-" + id, BankCompe: "bank-" + id, MidazAccountAlias: "@" + id, ConsentID: "item-" + id, Status: "LOGIN_ERROR"}
 		store.Txs["tx-"+id] = &domain.ProcessedTransaction{
 			BankTransactionID: "tx-" + id, ConnectionID: "conn-" + id, Status: domain.TxStatusAwaitingReconciliation, Amount: decimal.NewFromInt(1),
 		}
+		statement["@"+id] = []domain.LedgerLine{{BankTransactionID: "tx-" + id, Direction: domain.DirectionCredit, Amount: decimal.NewFromInt(1), BookedAt: time.Now()}}
 	}
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -68,7 +70,7 @@ func twoCompaniesApp(t *testing.T, connectTokens *[]pluggy.ConnectTokenRequest) 
 		NewSyncHandler(command.NewSyncTransactionsUseCase(client, nil, store), query.NewGetSyncStatusUseCase("pluggy", store)),
 		nil, NewPluggyHandler(client, command.NewCreatePluggyConnectionUseCase(client, nil, store, cfg)), NewInternalHandler(store, nil), "s3cret", testGatewayToken)
 	NewMotherAccountHandler(midaz.NewMidazClient(cfg)).Register(app)
-	NewOverviewHandler(query.NewOverviewUseCase(store, nil, nil)).Register(app)
+	NewOverviewHandler(query.NewOverviewUseCase(store, statement, nil, nil)).Register(app)
 	return app
 }
 

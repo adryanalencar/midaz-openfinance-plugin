@@ -238,9 +238,9 @@ func TestSyncWorkerDeduplication(t *testing.T) {
 	assert.Equal(t, 0, midazServerCalls)
 }
 
-// TestSyncWorkerHoldsCreditsWhenReconciliationEnabled: deposits on a reconciliation-enabled
-// connection must not be posted to Midaz before the reconciler decides their source.
-func TestSyncWorkerHoldsCreditsWhenReconciliationEnabled(t *testing.T) {
+// TestSyncWorkerPostsCreditsAwaitingReconciliation: the deposits of a reconciliation-enabled
+// connection are in Midaz before the reconciler tells what they are.
+func TestSyncWorkerPostsCreditsAwaitingReconciliation(t *testing.T) {
 	midazServerCalls := 0
 	midazServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		midazServerCalls++
@@ -268,7 +268,7 @@ func TestSyncWorkerHoldsCreditsWhenReconciliationEnabled(t *testing.T) {
 	worker := NewSyncWorker(cfg, storage, provider, midaz.NewMidazClient(cfg), &libLog.NoneLogger{})
 	worker.runSyncCycle(context.Background())
 
-	assert.Equal(t, 1, midazServerCalls, "only the debit is posted; the deposit waits for reconciliation")
+	assert.Equal(t, 2, midazServerCalls)
 	assert.Len(t, storage.recordedTxs, 2)
 	statuses := map[string]string{}
 	for _, tx := range storage.recordedTxs {
@@ -283,7 +283,7 @@ func TestSyncWorkerHoldsCreditsWhenReconciliationEnabled(t *testing.T) {
 func TestSyncWorkerAsksAgainForRefusedLines(t *testing.T) {
 	refuse := true
 	midazServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if refuse {
+		if refuse && r.Header.Get("X-Idempotency") == "ofp:TX-PAYMENT" {
 			w.WriteHeader(http.StatusUnprocessableEntity)
 			return
 		}

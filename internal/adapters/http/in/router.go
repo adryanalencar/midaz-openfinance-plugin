@@ -58,7 +58,7 @@ func NewRouter(mh *ManifestHandler, sh *SyncHandler, wh *WebhookHandler, ph *Plu
 		v1.Get("/pluggy/items/:itemId/accounts", ph.ListItemAccounts)
 	}
 
-	// Bank lines held until the external reconciler decides their Midaz source
+	// Deposits the external reconciler has not told what they are
 	if ih != nil {
 		v1.Get("/transactions/awaiting-reconciliation", ih.ListAwaitingReconciliation)
 	}

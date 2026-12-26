@@ -25,6 +25,8 @@ func NewOverviewHandler(overview *query.OverviewUseCase) *OverviewHandler {
 func (h *OverviewHandler) Register(app *fiber.App) {
 	// For internal services, over every company: the group in NewRouter already asked for the internal token.
 	app.Get("/v1/internal/transactions/changes", h.ListLineChanges)
+	app.Get("/v1/internal/statement", h.Statement)
+	app.Get("/v1/internal/statement/:bankTransactionId", h.StatementLine)
 	app.Get("/v1/internal/loans", h.ListLoans)
 
 	app.Get("/v1/accounts", h.ListAccounts)
@@ -60,7 +62,7 @@ func (h *OverviewHandler) ListConsents(c *fiber.Ctx) error {
 	return c.Status(fiber.StatusOK).JSON(fiber.Map{"items": items, "count": len(items)})
 }
 
-// ListTransactions returns the ingested bank statement, newest first.
+// ListTransactions returns the bank statement as Midaz has it, newest first.
 // @Summary List Bank Statement Lines
 // @Tags Transactions
 // @Produce json
@@ -83,35 +85,62 @@ func (h *OverviewHandler) ListTransactions(c *fiber.Ctx) error {
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "offset must be a non-negative integer"})
 	}
 
-	direction := strings.ToUpper(strings.TrimSpace(c.Query("type")))
-	if direction != "" && direction != domain.DirectionCredit && direction != domain.DirectionDebit {
-		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "type must be CREDIT or DEBIT"})
-	}
-	from, err := parseDay(c.Query("from"))
+	filter, err := statementFilter(c, callerCompany(c))
 	if err != nil {
-		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "from must be YYYY-MM-DD"})
+		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": err.Error()})
 	}
-	to, err := parseDay(c.Query("to"))
-	if err != nil {
-		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "to must be YYYY-MM-DD"})
-	}
+	filter.Limit, filter.Offset = limit, offset
 
-	items, totals, err := h.overview.ListTransactions(c.Context(), domain.StatementFilter{
-		CompanyID:    callerCompany(c),
-		ConnectionID: strings.TrimSpace(c.Query("connectionId")),
-		Direction:    direction,
-		Search:       strings.TrimSpace(c.Query("q")),
-		From:         from,
-		To:           to,
-		Limit:        limit,
-		Offset:       offset,
-	})
+	items, totals, err := h.overview.ListTransactions(c.Context(), filter)
 	if err != nil {
 		return overviewError(c, err)
 	}
 	return c.Status(fiber.StatusOK).JSON(fiber.Map{
 		"items": items, "count": len(items), "total": totals.Count, "credit": totals.Credit, "debit": totals.Debit,
 	})
+}
+
+// statementFilter reads the filters of the statement.
+func statementFilter(c *fiber.Ctx, companyID string) (domain.StatementFilter, error) {
+	f := domain.StatementFilter{
+		CompanyID:    companyID,
+		ConnectionID: strings.TrimSpace(c.Query("connectionId")),
+		Direction:    strings.ToUpper(strings.TrimSpace(c.Query("type"))),
+		Search:       strings.TrimSpace(c.Query("q")),
+	}
+	if f.Direction != "" && f.Direction != domain.DirectionCredit && f.Direction != domain.DirectionDebit {
+		return f, errors.New("type must be CREDIT or DEBIT")
+	}
+	var err error
+	if f.From, err = parseDay(c.Query("from")); err != nil {
+		return f, errors.New("from must be YYYY-MM-DD")
+	}
+	if f.To, err = parseDay(c.Query("to")); err != nil {
+		return f, errors.New("to must be YYYY-MM-DD")
+	}
+	return f, nil
+}
+
+// Statement gives another service every line of a period, of one company or of all, with the filters of ListTransactions.
+func (h *OverviewHandler) Statement(c *fiber.Ctx) error {
+	filter, err := statementFilter(c, c.Query("companyId"))
+	if err != nil {
+		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": err.Error()})
+	}
+	items, err := h.overview.Statement(c.Context(), filter)
+	if err != nil {
+		return overviewError(c, err)
+	}
+	return c.Status(fiber.StatusOK).JSON(fiber.Map{"items": items})
+}
+
+// StatementLine gives another service one line of the statement.
+func (h *OverviewHandler) StatementLine(c *fiber.Ctx) error {
+	line, err := h.overview.Line(c.Context(), c.Params("bankTransactionId"))
+	if err != nil {
+		return overviewError(c, err)
+	}
+	return c.Status(fiber.StatusOK).JSON(line)
 }
 
 // ListLineChanges lets another service follow the statement of every company. since is the syncedAt, and afterId the id, of
@@ -163,6 +192,12 @@ func parseCount(raw string) (int, error) {
 func overviewError(c *fiber.Ctx, err error) error {
 	if errors.Is(err, query.ErrStorageUnavailable) {
 		return c.Status(fiber.StatusServiceUnavailable).JSON(fiber.Map{"error": err.Error()})
+	}
+	if errors.Is(err, query.ErrLineNotFound) {
+		return c.Status(fiber.StatusNotFound).JSON(fiber.Map{"error": err.Error()})
+	}
+	if errors.Is(err, query.ErrLedgerUnavailable) {
+		return fail(c, err, fiber.StatusBadGateway)
 	}
 	return fail(c, err, fiber.StatusInternalServerError)
 }

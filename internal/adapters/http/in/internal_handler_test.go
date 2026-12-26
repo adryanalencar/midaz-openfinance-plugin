@@ -65,20 +65,20 @@ func newHeldFixture(t *testing.T, token string) (*testutil.MemStore, *fiber.App)
 		ReconciliationEnabled: true, Status: "ACTIVE",
 	}
 	store := testutil.NewMemStore(conn)
-	ledger := ledgerFunc(func(context.Context, domain.BankTransaction, string, ...string) error { return nil })
+	ledger := ledgerFunc(func(context.Context, domain.BankTransaction, string) error { return nil })
 	_, err := command.NewTransactionIngestor(store, ledger).Ingest(context.Background(), &conn, domain.BankTransaction{
 		ID: "OFP-SICREDI-9988", Amount: decimal.RequireFromString("97"), CreditDebitType: domain.CreditDebitCredit,
 	})
 	require.NoError(t, err)
 
-	ih := NewInternalHandler(store, command.NewResolveHeldTransactionUseCase(store, ledger))
+	ih := NewInternalHandler(store, command.NewResolveHeldTransactionUseCase(store))
 	return store, NewRouter(nil, nil, nil, nil, ih, token, testGatewayToken)
 }
 
-type ledgerFunc func(ctx context.Context, tx domain.BankTransaction, target string, src ...string) error
+type ledgerFunc func(ctx context.Context, tx domain.BankTransaction, target string) error
 
-func (f ledgerFunc) PostDoubleEntryTransaction(ctx context.Context, tx domain.BankTransaction, target string, src ...string) error {
-	return f(ctx, tx, target, src...)
+func (f ledgerFunc) PostDoubleEntryTransaction(ctx context.Context, tx domain.BankTransaction, target string) error {
+	return f(ctx, tx, target)
 }
 
 func TestInternalHandler_MarkProcessed(t *testing.T) {
@@ -87,7 +87,6 @@ func TestInternalHandler_MarkProcessed(t *testing.T) {
 	payload := MarkProcessedRequest{
 		BankTransactionID:    "OFP-SICREDI-9988",
 		MidazTransactionCode: "MIDAZ-MULTI-777",
-		Status:               "SETTLED_VIA_RECEIVABLES",
 	}
 	body, _ := json.Marshal(payload)
 
@@ -99,7 +98,7 @@ func TestInternalHandler_MarkProcessed(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, http.StatusOK, resp.StatusCode)
 	assert.Equal(t, domain.TxStatusSettledViaReceivables, store.Txs["OFP-SICREDI-9988"].Status)
-	assert.Equal(t, "MIDAZ-MULTI-777", store.Txs["OFP-SICREDI-9988"].MidazTransactionCode)
+	assert.Equal(t, "MIDAZ-MULTI-777", store.Txs["OFP-SICREDI-9988"].SettlementCode)
 }
 
 func TestInternalHandler_RequiresToken(t *testing.T) {
@@ -133,17 +132,14 @@ func TestInternalHandler_ListAndPostHeld(t *testing.T) {
 	assert.Equal(t, 1, list.Count)
 	assert.Equal(t, domain.TxStatusAwaitingReconciliation, list.Items[0].Status)
 
-	body, _ := json.Marshal(PostHeldRequest{SourceAccountAlias: "@loja_receivables"})
-	req = httptest.NewRequest(http.MethodPost, "/v1/internal/transactions/OFP-SICREDI-9988/post", bytes.NewBuffer(body))
-	req.Header.Set("Content-Type", "application/json")
+	req = httptest.NewRequest(http.MethodPost, "/v1/internal/transactions/OFP-SICREDI-9988/post", nil)
 	req.Header.Set("Authorization", "Bearer s3cret")
 	resp, err = app.Test(req)
 	require.NoError(t, err)
 	assert.Equal(t, http.StatusOK, resp.StatusCode)
 	assert.Equal(t, domain.TxStatusPostedAfterReconciliation, store.Txs["OFP-SICREDI-9988"].Status)
-	assert.Equal(t, "@loja_receivables", store.Txs["OFP-SICREDI-9988"].SourceAccountAlias)
 
-	// Posting again is a conflict, never a second Midaz transaction
+	// Deciding again is a conflict
 	req = httptest.NewRequest(http.MethodPost, "/v1/internal/transactions/OFP-SICREDI-9988/post", nil)
 	req.Header.Set("Authorization", "Bearer s3cret")
 	resp, err = app.Test(req)

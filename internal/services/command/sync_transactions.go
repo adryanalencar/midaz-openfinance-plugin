@@ -28,7 +28,7 @@ type SyncResult struct {
 	BankAccountID  string    `json:"bankAccountId"`
 	RecordsFetched int       `json:"recordsFetched"`
 	RecordsPosted  int       `json:"recordsPosted"`
-	RecordsHeld    int       `json:"recordsHeld"` // credits awaiting reconciliation (not posted to Midaz)
+	RecordsHeld    int       `json:"recordsHeld"` // posted too, and awaiting reconciliation
 	RecordsSkipped int       `json:"recordsSkipped"`
 	RecordsFailed  int       `json:"recordsFailed"`
 	SyncedAt       time.Time `json:"syncedAt"`
@@ -99,7 +99,7 @@ func (uc *SyncTransactionsUseCase) Execute(ctx context.Context, input SyncTransa
 			switch outcome {
 			case IngestPosted:
 				result.RecordsPosted++
-			case IngestHeld:
+			case IngestAwaiting:
 				result.RecordsHeld++
 			case IngestSkippedDuplicate, IngestSkippedBeforeOpening, IngestSkippedPending:
 				result.RecordsSkipped++
@@ -123,7 +123,7 @@ func (uc *SyncTransactionsUseCase) CheckAccess(ctx context.Context, companyID, b
 
 // resolveConnection returns the stored connection of the bank account, so its reconciliation
 // flag applies. Storage is mandatory: without processed_transactions the sync could neither
-// deduplicate nor hold credits for reconciliation, and would re-post on the next run.
+// deduplicate nor tell which credits await reconciliation, and would re-post on the next run.
 func (uc *SyncTransactionsUseCase) resolveConnection(ctx context.Context, input SyncTransactionsInput) (*domain.BankConnection, error) {
 	if uc.storage == nil {
 		return nil, fmt.Errorf("sync: storage repository is required for transaction deduplication")

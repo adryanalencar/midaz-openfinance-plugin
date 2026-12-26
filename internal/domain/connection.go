@@ -67,31 +67,30 @@ type SyncCheckpoint struct {
 const (
 	// TxStatusPostedDirect: posted to Midaz right away against the connection's clearing account.
 	TxStatusPostedDirect = "POSTED_DIRECT"
-	// TxStatusAwaitingReconciliation: credit on a connection with reconciliation enabled. It is kept
-	// here WITHOUT any Midaz posting until the external reconciler decides its source account,
-	// because a Midaz transaction cannot have its source changed afterwards. There is no timeout.
+	// TxStatusAwaitingReconciliation: credit on a connection with reconciliation enabled. It is in Midaz
+	// like any other line; what waits, without a timeout, is the external reconciler telling whether it
+	// is the money of sales.
 	TxStatusAwaitingReconciliation = "AWAITING_RECONCILIATION"
-	// TxStatusPosting: transient claim while a held line is being posted (prevents double posting).
-	TxStatusPosting = "POSTING"
-	// TxStatusPostedAfterReconciliation: held line posted by this plugin with the source chosen by the reconciler.
+	// TxStatusPostedAfterReconciliation: the reconciler decided it is not the money of sales.
 	TxStatusPostedAfterReconciliation = "POSTED_AFTER_RECONCILIATION"
-	// TxStatusSettledViaReceivables: held line posted elsewhere (receivables plugin settlement) and only recorded here.
+	// TxStatusSettledViaReceivables: the receivables plugin wrote off the sales this deposit paid.
 	TxStatusSettledViaReceivables = "SETTLED_VIA_RECEIVABLES"
 )
 
-// ProcessedTransaction represents an ingested bank statement line: either already posted to Midaz
-// or held while awaiting reconciliation. It is also the deduplication record.
+// ProcessedTransaction records that a bank line was posted to Midaz, which is where the money and the
+// statement are. It is the deduplication record and keeps where the reconciliation of the line stands.
 type ProcessedTransaction struct {
 	ID                   string           `json:"id"`
 	ConnectionID         string           `json:"connectionId"`
 	BankTransactionID    string           `json:"bankTransactionId"`
-	MidazTransactionCode string           `json:"midazTransactionCode,omitempty"`
+	MidazTransactionCode string           `json:"midazTransactionCode,omitempty"`      // empty only for deposits ingested before they were posted on arrival
+	SettlementCode       string           `json:"settlementTransactionCode,omitempty"` // Midaz transaction that wrote off the sales
 	Amount               decimal.Decimal  `json:"amount"`
 	CreditDebit          string           `json:"creditDebit"`
 	Status               string           `json:"status,omitempty"`             // see TxStatus* constants; empty means POSTED_DIRECT
-	SourceAccountAlias   string           `json:"sourceAccountAlias,omitempty"` // Midaz source used when the line was posted
+	SourceAccountAlias   string           `json:"sourceAccountAlias,omitempty"` // Midaz account on the other side
 	BookingDate          time.Time        `json:"bookingDate,omitempty"`
-	Transaction          *BankTransaction `json:"transaction,omitempty"` // Full bank line, kept so a held line can be posted later
+	Transaction          *BankTransaction `json:"transaction,omitempty"` // as the bank sent it
 	SyncedAt             time.Time        `json:"syncedAt"`
 	ResolvedAt           *time.Time       `json:"resolvedAt,omitempty"`
 }
@@ -104,17 +103,13 @@ type HeldTransactionFilter struct {
 	Offset       int
 }
 
-// HeldTransactionRepository manages bank lines held while awaiting reconciliation.
+// HeldTransactionRepository manages the bank lines awaiting reconciliation.
 type HeldTransactionRepository interface {
 	FindProcessedTransaction(ctx context.Context, bankTxID string) (*ProcessedTransaction, error)
 	ListAwaitingReconciliation(ctx context.Context, filter HeldTransactionFilter) ([]ProcessedTransaction, error)
-	// ClaimHeldTransaction atomically moves a line from AWAITING_RECONCILIATION to POSTING.
-	// Returns false when the line is not (or no longer) awaiting reconciliation.
-	ClaimHeldTransaction(ctx context.Context, bankTxID string) (bool, error)
-	// UnclaimHeldTransaction moves a line from POSTING back to AWAITING_RECONCILIATION after a failed post.
-	UnclaimHeldTransaction(ctx context.Context, bankTxID string) error
-	// ResolveHeldTransaction records the final status of a held line (from AWAITING_RECONCILIATION or POSTING).
-	ResolveHeldTransaction(ctx context.Context, bankTxID, status, midazTxCode, sourceAccountAlias string) (bool, error)
+	// ResolveHeldTransaction records what the reconciler decided about a line that was awaiting.
+	// Returns false when it is not (or no longer) awaiting.
+	ResolveHeldTransaction(ctx context.Context, bankTxID, status, settlementCode string) (bool, error)
 }
 
 // StorageRepository defines the persistence operations for connections, checkpoints, and idempotency.
@@ -144,6 +139,11 @@ type StorageRepository interface {
 	// ListIngestedLines returns every line of the bank ingested by a connection, without the opening
 	// balance and the payload.
 	ListIngestedLines(ctx context.Context, connectionID string) ([]ProcessedTransaction, error)
+	// ListUnpostedLines returns the deposits that are not in Midaz yet: up to a version of the plugin
+	// they were only posted once reconciled.
+	ListUnpostedLines(ctx context.Context) ([]ProcessedTransaction, error)
+	// RecordPosted writes that one of them now is.
+	RecordPosted(ctx context.Context, bankTxID, midazTxCode, sourceAccountAlias string) error
 }
 
 // MidazAccount is the subset of a Midaz ledger account used by the plugin.

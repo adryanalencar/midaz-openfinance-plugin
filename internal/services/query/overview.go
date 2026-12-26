@@ -14,6 +14,9 @@ import (
 // ErrStorageUnavailable is returned when the plugin is running without its database.
 var ErrStorageUnavailable = errors.New("storage is not available")
 
+// ErrLedgerUnavailable is returned when Midaz did not give the statement.
+var ErrLedgerUnavailable = errors.New("the statement could not be read from Midaz")
+
 const (
 	// detailsTimeout bounds the provider calls below the 15s timeout of the frontend.
 	detailsTimeout     = 8 * time.Second
@@ -56,26 +59,10 @@ type ConsentView struct {
 	AccountIDs  []string   `json:"accountIds"`
 }
 
-// TransactionView is a bank statement line already ingested by the plugin.
-type TransactionView struct {
-	ID                   string          `json:"id"`
-	ConnectionID         string          `json:"connectionId"`
-	Bank                 string          `json:"bank"`
-	Description          string          `json:"description"`
-	CounterpartyName     string          `json:"counterpartyName,omitempty"` // who sent a credit or received a debit
-	PaymentType          string          `json:"paymentType,omitempty"`      // PIX, TED, BOLETO...
-	Type                 string          `json:"type"`                       // CREDIT or DEBIT
-	Amount               decimal.Decimal `json:"amount"`                     // always positive, see Type
-	BookingDate          *time.Time      `json:"bookingDateTime,omitempty"`
-	Status               string          `json:"status"`
-	ReconciliationFlag   bool            `json:"reconciliationFlag"`
-	MidazTransactionCode string          `json:"midazTransactionCode,omitempty"`
-	SyncedAt             time.Time       `json:"syncedAt"`
-}
-
 // OverviewUseCase answers the read-only screens: accounts, consents and statement.
 type OverviewUseCase struct {
 	repo    domain.OverviewRepository
+	ledger  domain.LedgerStatement
 	details domain.ConnectionDetailsProvider
 	logger  libLog.Logger
 	now     func() time.Time
@@ -83,12 +70,12 @@ type OverviewUseCase struct {
 
 // NewOverviewUseCase creates the use case. repo is nil when the database is unavailable. provider is
 // only consulted when it implements domain.ConnectionDetailsProvider.
-func NewOverviewUseCase(repo domain.OverviewRepository, provider domain.OpenFinanceProvider, logger libLog.Logger) *OverviewUseCase {
+func NewOverviewUseCase(repo domain.OverviewRepository, ledger domain.LedgerStatement, provider domain.OpenFinanceProvider, logger libLog.Logger) *OverviewUseCase {
 	if logger == nil {
 		logger = &libLog.NoneLogger{}
 	}
 	details, _ := provider.(domain.ConnectionDetailsProvider)
-	return &OverviewUseCase{repo: repo, details: details, logger: logger, now: time.Now}
+	return &OverviewUseCase{repo: repo, ledger: ledger, details: details, logger: logger, now: time.Now}
 }
 
 // ListAccounts returns the connected bank accounts of a company, or all of them without companyID.
@@ -194,43 +181,6 @@ func (uc *OverviewUseCase) ListConsents(ctx context.Context, companyID string) (
 		views = append(views, view)
 	}
 	return views, nil
-}
-
-// ListTransactions returns one page of the statement, newest first, and the totals of the filter.
-func (uc *OverviewUseCase) ListTransactions(ctx context.Context, filter domain.StatementFilter) ([]TransactionView, *domain.StatementTotals, error) {
-	if uc.repo == nil {
-		return nil, nil, ErrStorageUnavailable
-	}
-	lines, totals, err := uc.repo.ListStatement(ctx, filter)
-	if err != nil {
-		return nil, nil, err
-	}
-
-	views := make([]TransactionView, 0, len(lines))
-	for i := range lines {
-		l := &lines[i]
-		view := TransactionView{
-			ID:                   l.BankTransactionID,
-			ConnectionID:         l.ConnectionID,
-			Bank:                 l.BankName,
-			Type:                 domain.CreditDebitType(l.CreditDebit).Direction(),
-			Amount:               l.Amount.Abs(),
-			Status:               l.Status,
-			ReconciliationFlag:   l.IsCardReconciliation(),
-			MidazTransactionCode: l.MidazTransactionCode,
-			SyncedAt:             l.SyncedAt,
-		}
-		if l.Transaction != nil {
-			view.Description = l.Transaction.Description
-			view.CounterpartyName = l.Transaction.CounterpartyName
-			view.PaymentType = l.Transaction.PaymentType
-		}
-		if !l.BookingDate.IsZero() {
-			view.BookingDate = &l.BookingDate
-		}
-		views = append(views, view)
-	}
-	return views, totals, nil
 }
 
 func (uc *OverviewUseCase) connections(ctx context.Context, companyID string) ([]domain.ConnectionOverview, error) {

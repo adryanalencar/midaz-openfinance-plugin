@@ -76,6 +76,10 @@ func (w *SyncWorker) Start(ctx context.Context) {
 }
 
 func (w *SyncWorker) runSyncCycle(ctx context.Context) {
+	if err := command.NewTransactionIngestor(w.storageRepo, w.midazClient).PostUnposted(ctx); err != nil {
+		w.logger.Errorf("Failed to post deposits kept out of Midaz by an earlier version: %v", err)
+	}
+
 	connections, err := w.storageRepo.ListActiveConnections(ctx)
 	if err != nil {
 		w.logger.Errorf("Failed to retrieve active bank connections: %v", err)
@@ -156,7 +160,6 @@ func (w *SyncWorker) syncConnection(ctx context.Context, conn domain.BankConnect
 		}
 
 		for _, tx := range page.Transactions {
-			// Dedup, then post directly or hold for reconciliation (credits on reconciliation-enabled connections)
 			outcome, ingestErr := ingestor.Ingest(ctx, &conn, tx)
 			if ingestErr != nil {
 				w.logger.Errorf("Failed to ingest transaction %s: %v", tx.ID, ingestErr)
@@ -166,7 +169,7 @@ func (w *SyncWorker) syncConnection(ctx context.Context, conn domain.BankConnect
 			switch outcome {
 			case command.IngestPosted:
 				totalProcessed++
-			case command.IngestHeld:
+			case command.IngestAwaiting:
 				totalHeld++
 			case command.IngestSkippedPending:
 				missing(tx)
@@ -203,5 +206,5 @@ func (w *SyncWorker) syncConnection(ctx context.Context, conn domain.BankConnect
 		w.logger.Errorf("Failed to save sync checkpoint for connection %s: %v", conn.ID, err)
 	}
 
-	w.logger.Infof("Finished sync for connection %s: %d new transaction(s) posted to Midaz, %d held awaiting reconciliation", conn.ID, totalProcessed, totalHeld)
+	w.logger.Infof("Finished sync for connection %s: %d new transaction(s) posted to Midaz, plus %d awaiting reconciliation", conn.ID, totalProcessed, totalHeld)
 }

@@ -27,8 +27,7 @@ func (failingStore) FindProcessedTransaction(context.Context, string) (*domain.P
 // know the deposit will not be posted again.
 func TestInternalHandler_MarkProcessed_StorageFailure(t *testing.T) {
 	store := failingStore{testutil.NewMemStore()}
-	ledger := ledgerFunc(func(context.Context, domain.BankTransaction, string, ...string) error { return nil })
-	ih := NewInternalHandler(store, command.NewResolveHeldTransactionUseCase(store, ledger))
+	ih := NewInternalHandler(store, command.NewResolveHeldTransactionUseCase(store))
 	app := NewRouter(nil, nil, nil, nil, ih, "s3cret", testGatewayToken)
 
 	body, _ := json.Marshal(MarkProcessedRequest{BankTransactionID: "OFP-1", MidazTransactionCode: "TX-1"})

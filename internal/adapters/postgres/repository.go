@@ -293,8 +293,7 @@ func (r *Repository) ListIngestedLines(ctx context.Context, connectionID string)
 	return lines, rows.Err()
 }
 
-// RecordProcessedTransaction persists an ingested bank line for deduplication. Lines held for
-// reconciliation are stored with status AWAITING_RECONCILIATION and their full payload.
+// RecordProcessedTransaction persists an ingested bank line for deduplication.
 func (r *Repository) RecordProcessedTransaction(ctx context.Context, tx *domain.ProcessedTransaction) error {
 	if tx.ID == "" {
 		tx.ID = uuid.New().String()
@@ -341,7 +340,7 @@ func (r *Repository) RecordProcessedTransaction(ctx context.Context, tx *domain.
 }
 
 const processedTxColumns = `id, connection_id, bank_transaction_id, midaz_transaction_code, amount, credit_debit,
-		       status, source_account_alias, booking_date, transaction_payload, synced_at, resolved_at`
+		       status, source_account_alias, booking_date, transaction_payload, synced_at, resolved_at, settlement_transaction_code`
 
 type rowScanner interface {
 	Scan(dest ...any) error
@@ -350,14 +349,14 @@ type rowScanner interface {
 // scanProcessedTransaction reads processedTxColumns, plus any extra column selected after them.
 func scanProcessedTransaction(row rowScanner, extra ...any) (*domain.ProcessedTransaction, error) {
 	var tx domain.ProcessedTransaction
-	var midazCode, sourceAlias sql.NullString
+	var midazCode, sourceAlias, settlementCode sql.NullString
 	var amount string
 	var bookingDate, resolvedAt sql.NullTime
 	var payload []byte
 
 	dest := append([]any{
 		&tx.ID, &tx.ConnectionID, &tx.BankTransactionID, &midazCode, &amount, &tx.CreditDebit,
-		&tx.Status, &sourceAlias, &bookingDate, &payload, &tx.SyncedAt, &resolvedAt,
+		&tx.Status, &sourceAlias, &bookingDate, &payload, &tx.SyncedAt, &resolvedAt, &settlementCode,
 	}, extra...)
 	if err := row.Scan(dest...); err != nil {
 		return nil, err
@@ -365,6 +364,7 @@ func scanProcessedTransaction(row rowScanner, extra ...any) (*domain.ProcessedTr
 
 	tx.MidazTransactionCode = midazCode.String
 	tx.SourceAccountAlias = sourceAlias.String
+	tx.SettlementCode = settlementCode.String
 	if d, err := decimal.NewFromString(amount); err == nil {
 		tx.Amount = d
 	}
@@ -400,7 +400,7 @@ func (r *Repository) FindProcessedTransaction(ctx context.Context, bankTxID stri
 	return tx, nil
 }
 
-// ListAwaitingReconciliation lists bank lines held until the external reconciler decides their source.
+// ListAwaitingReconciliation lists the deposits the external reconciler has not told what they are.
 func (r *Repository) ListAwaitingReconciliation(ctx context.Context, filter domain.HeldTransactionFilter) ([]domain.ProcessedTransaction, error) {
 	limit := filter.Limit
 	if limit <= 0 || limit > 500 {
@@ -427,6 +427,41 @@ func (r *Repository) ListAwaitingReconciliation(ctx context.Context, filter doma
 		ORDER BY booking_date ASC NULLS LAST, synced_at ASC, bank_transaction_id ASC
 		LIMIT $%d OFFSET $%d;`, processedTxColumns, where, len(args)-1, len(args))
 
+	return r.queryLines(ctx, query, args...)
+}
+
+// companyLines restricts processed_transactions to the connections of the company in argument n.
+func companyLines(n int) string {
+	return fmt.Sprintf("connection_id IN (SELECT id FROM bank_connections WHERE company_id = $%d)", n)
+}
+
+// ResolveHeldTransaction stores what the reconciler decided about a line that was awaiting.
+func (r *Repository) ResolveHeldTransaction(ctx context.Context, bankTxID, status, settlementCode string) (bool, error) {
+	res, err := r.db.ExecContext(ctx, `
+		UPDATE processed_transactions SET status = $2, settlement_transaction_code = $3, resolved_at = $4
+		WHERE bank_transaction_id = $1 AND status = $5;`,
+		bankTxID, status, nullIfEmpty(settlementCode), time.Now().UTC(), domain.TxStatusAwaitingReconciliation)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n == 1, err
+}
+
+// ListUnpostedLines returns the deposits an earlier version kept out of Midaz, oldest first.
+func (r *Repository) ListUnpostedLines(ctx context.Context) ([]domain.ProcessedTransaction, error) {
+	return r.queryLines(ctx, `SELECT `+processedTxColumns+` FROM processed_transactions
+		WHERE status = $1 AND midaz_transaction_code IS NULL ORDER BY booking_date, bank_transaction_id;`, domain.TxStatusAwaitingReconciliation)
+}
+
+// RecordPosted writes that one of them is in Midaz now.
+func (r *Repository) RecordPosted(ctx context.Context, bankTxID, midazTxCode, sourceAccountAlias string) error {
+	_, err := r.db.ExecContext(ctx, `UPDATE processed_transactions SET midaz_transaction_code = $2, source_account_alias = $3 WHERE bank_transaction_id = $1;`,
+		bankTxID, midazTxCode, sourceAccountAlias)
+	return err
+}
+
+func (r *Repository) queryLines(ctx context.Context, query string, args ...any) ([]domain.ProcessedTransaction, error) {
 	rows, err := r.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
@@ -442,46 +477,6 @@ func (r *Repository) ListAwaitingReconciliation(ctx context.Context, filter doma
 		items = append(items, *tx)
 	}
 	return items, rows.Err()
-}
-
-// companyLines restricts processed_transactions to the connections of the company in argument n.
-func companyLines(n int) string {
-	return fmt.Sprintf("connection_id IN (SELECT id FROM bank_connections WHERE company_id = $%d)", n)
-}
-
-// ClaimHeldTransaction atomically moves a held line to POSTING so only one caller can post it.
-func (r *Repository) ClaimHeldTransaction(ctx context.Context, bankTxID string) (bool, error) {
-	res, err := r.db.ExecContext(ctx,
-		`UPDATE processed_transactions SET status = $2 WHERE bank_transaction_id = $1 AND status = $3;`,
-		bankTxID, domain.TxStatusPosting, domain.TxStatusAwaitingReconciliation)
-	if err != nil {
-		return false, err
-	}
-	n, err := res.RowsAffected()
-	return n == 1, err
-}
-
-// UnclaimHeldTransaction returns a line to AWAITING_RECONCILIATION after a failed post.
-func (r *Repository) UnclaimHeldTransaction(ctx context.Context, bankTxID string) error {
-	_, err := r.db.ExecContext(ctx,
-		`UPDATE processed_transactions SET status = $2 WHERE bank_transaction_id = $1 AND status = $3;`,
-		bankTxID, domain.TxStatusAwaitingReconciliation, domain.TxStatusPosting)
-	return err
-}
-
-// ResolveHeldTransaction stores the final status of a held (or claimed) line.
-func (r *Repository) ResolveHeldTransaction(ctx context.Context, bankTxID, status, midazTxCode, sourceAccountAlias string) (bool, error) {
-	res, err := r.db.ExecContext(ctx, `
-		UPDATE processed_transactions
-		SET status = $2, midaz_transaction_code = $3, source_account_alias = $4, resolved_at = $5
-		WHERE bank_transaction_id = $1 AND status IN ($6, $7);`,
-		bankTxID, status, nullIfEmpty(midazTxCode), nullIfEmpty(sourceAccountAlias), time.Now().UTC(),
-		domain.TxStatusAwaitingReconciliation, domain.TxStatusPosting)
-	if err != nil {
-		return false, err
-	}
-	n, err := res.RowsAffected()
-	return n == 1, err
 }
 
 func nullIfEmpty(s string) sql.NullString {

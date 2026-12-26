@@ -2,15 +2,16 @@ package command
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
 	"github.com/LerianStudio/midaz-plugin-openfinance/internal/domain"
 )
 
-// LedgerPoster posts a single bank line to Midaz. Implemented by *midaz.Client.
+// LedgerPoster posts a single bank line to Midaz, against @external/BRL. Implemented by *midaz.Client.
 type LedgerPoster interface {
-	PostDoubleEntryTransaction(ctx context.Context, tx domain.BankTransaction, targetAccountAlias string, counterpartAlias ...string) error
+	PostDoubleEntryTransaction(ctx context.Context, tx domain.BankTransaction, targetAccountAlias string) error
 }
 
 // IngestOutcome tells what happened to a bank line.
@@ -19,7 +20,8 @@ type IngestOutcome string
 const (
 	IngestSkippedDuplicate IngestOutcome = "SKIPPED_DUPLICATE"
 	IngestPosted           IngestOutcome = "POSTED"
-	IngestHeld             IngestOutcome = "HELD_AWAITING_RECONCILIATION"
+	// IngestAwaiting: posted, and the external reconciler still has to tell what it is.
+	IngestAwaiting IngestOutcome = "POSTED_AWAITING_RECONCILIATION"
 	// IngestSkippedBeforeOpening: the line is older than the opening balance, which already includes it.
 	IngestSkippedBeforeOpening IngestOutcome = "SKIPPED_BEFORE_OPENING"
 	// IngestSkippedPending: the bank has not settled the line. It is not recorded, so that it is ingested
@@ -36,16 +38,15 @@ func MidazCodeForBankTx(bankTxID string) string {
 	return "OFP-" + bankTxID
 }
 
-// ShouldHoldForReconciliation reports whether a bank line must wait for the external reconciler.
-// Only credits (deposits) on connections with reconciliation enabled are held: if the reconciler
-// pairs the deposit with receivables, its Midaz source must be the receivables account, and a
-// Midaz posting cannot have its source changed afterwards. There is deliberately no timeout.
-func ShouldHoldForReconciliation(conn *domain.BankConnection, tx domain.BankTransaction) bool {
+// AwaitsReconciliation reports whether the external reconciler has to tell what a bank line is: only
+// credits (deposits) on connections with reconciliation enabled. The line is posted to Midaz like any
+// other, because the money is in the bank account whatever the reason. There is deliberately no timeout.
+func AwaitsReconciliation(conn *domain.BankConnection, tx domain.BankTransaction) bool {
 	return conn != nil && conn.ReconciliationEnabled && tx.CreditDebitType == domain.CreditDebitCredit
 }
 
 // TransactionIngestor is the single entry point used by every sync path (worker, manual sync,
-// Pluggy webhook) to bring a bank line into Midaz, or hold it for reconciliation.
+// Pluggy webhook) to bring a bank line into Midaz.
 type TransactionIngestor struct {
 	storage domain.StorageRepository
 	ledger  LedgerPoster
@@ -81,8 +82,7 @@ func (i *TransactionIngestor) PostOpeningBalance(ctx context.Context, conn *doma
 }
 
 // Ingest leaves out the lines the bank has not settled, makes sure the opening balance is posted,
-// deduplicates, then either holds the line (reconciliation enabled + credit) or posts it against
-// @external/BRL and records it.
+// deduplicates, then posts the line against @external/BRL and records it.
 func (i *TransactionIngestor) Ingest(ctx context.Context, conn *domain.BankConnection, tx domain.BankTransaction) (IngestOutcome, error) {
 	if conn == nil {
 		return "", fmt.Errorf("ingest: bank connection is required")
@@ -97,12 +97,11 @@ func (i *TransactionIngestor) Ingest(ctx context.Context, conn *domain.BankConne
 		return "", err
 	}
 
-	return i.post(ctx, conn, tx, ShouldHoldForReconciliation(conn, tx))
+	return i.post(ctx, conn, tx, AwaitsReconciliation(conn, tx))
 }
 
-// post records a bank line that was not processed yet, after posting it to Midaz unless it is to be held.
-func (i *TransactionIngestor) post(ctx context.Context, conn *domain.BankConnection, tx domain.BankTransaction, hold bool) (IngestOutcome, error) {
-
+// post brings to Midaz a bank line that was not processed yet and records it.
+func (i *TransactionIngestor) post(ctx context.Context, conn *domain.BankConnection, tx domain.BankTransaction, awaits bool) (IngestOutcome, error) {
 	if i.storage != nil {
 		processed, err := i.storage.IsTransactionProcessed(ctx, tx.ID)
 		if err != nil {
@@ -113,42 +112,66 @@ func (i *TransactionIngestor) post(ctx context.Context, conn *domain.BankConnect
 		}
 	}
 
-	now := time.Now().UTC()
-	txCopy := tx
-	record := &domain.ProcessedTransaction{
-		ConnectionID:      conn.ID,
-		BankTransactionID: tx.ID,
-		Amount:            tx.Amount,
-		CreditDebit:       string(tx.CreditDebitType),
-		BookingDate:       tx.BookingDateTime,
-		Transaction:       &txCopy, // held lines are posted from it later, and the statement shows its description
-		SyncedAt:          now,
-	}
-
-	if hold {
-		if i.storage == nil {
-			return "", fmt.Errorf("ingest: cannot hold %s for reconciliation without storage", tx.ID)
-		}
-		record.Status = domain.TxStatusAwaitingReconciliation
-		if err := i.storage.RecordProcessedTransaction(ctx, record); err != nil {
-			return "", fmt.Errorf("ingest: failed to hold %s for reconciliation: %w", tx.ID, err)
-		}
-		return IngestHeld, nil
-	}
-
-	if err := i.ledger.PostDoubleEntryTransaction(ctx, tx, conn.MidazAccountAlias, domain.ExternalBRLAccountAlias); err != nil {
+	if err := i.ledger.PostDoubleEntryTransaction(ctx, tx, conn.MidazAccountAlias); err != nil {
 		return "", fmt.Errorf("ingest: failed to post %s to Midaz: %w", tx.ID, err)
 	}
 
-	record.Status = domain.TxStatusPostedDirect
-	record.MidazTransactionCode = MidazCodeForBankTx(tx.ID)
-	record.SourceAccountAlias = domain.ExternalBRLAccountAlias
-	record.ResolvedAt = &now
+	now := time.Now().UTC()
+	record := &domain.ProcessedTransaction{
+		ConnectionID:         conn.ID,
+		BankTransactionID:    tx.ID,
+		MidazTransactionCode: MidazCodeForBankTx(tx.ID),
+		Amount:               tx.Amount,
+		CreditDebit:          string(tx.CreditDebitType),
+		Status:               domain.TxStatusPostedDirect,
+		SourceAccountAlias:   domain.ExternalBRLAccountAlias,
+		BookingDate:          tx.BookingDateTime,
+		Transaction:          &tx,
+		SyncedAt:             now,
+	}
+	outcome := IngestPosted
+	if awaits {
+		outcome, record.Status = IngestAwaiting, domain.TxStatusAwaitingReconciliation
+	} else {
+		record.ResolvedAt = &now
+	}
 	if i.storage != nil {
 		if err := i.storage.RecordProcessedTransaction(ctx, record); err != nil {
-			return IngestPosted, fmt.Errorf("ingest: posted %s but failed to record it: %w", tx.ID, err)
+			return outcome, fmt.Errorf("ingest: posted %s but failed to record it: %w", tx.ID, err)
 		}
 	}
+	return outcome, nil
+}
 
-	return IngestPosted, nil
+// PostUnposted posts the deposits an earlier version kept out of Midaz until they were reconciled. One that
+// fails does not stop the others.
+func (i *TransactionIngestor) PostUnposted(ctx context.Context) error {
+	lines, err := i.storage.ListUnpostedLines(ctx)
+	if err != nil {
+		return err
+	}
+	var errs []error
+	for _, l := range lines {
+		if err := i.postStored(ctx, l); err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", l.BankTransactionID, err))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+func (i *TransactionIngestor) postStored(ctx context.Context, l domain.ProcessedTransaction) error {
+	if l.Transaction == nil {
+		return errors.New("no stored payload")
+	}
+	conn, err := i.storage.FindConnectionByID(ctx, l.ConnectionID)
+	if err != nil {
+		return err
+	}
+	if conn == nil {
+		return fmt.Errorf("bank connection %s not found", l.ConnectionID)
+	}
+	if err := i.ledger.PostDoubleEntryTransaction(ctx, *l.Transaction, conn.MidazAccountAlias); err != nil {
+		return err
+	}
+	return i.storage.RecordPosted(ctx, l.BankTransactionID, MidazCodeForBankTx(l.BankTransactionID), domain.ExternalBRLAccountAlias)
 }

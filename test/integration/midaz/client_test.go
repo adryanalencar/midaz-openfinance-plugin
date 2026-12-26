@@ -8,6 +8,7 @@ package midaz
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -122,21 +123,79 @@ func TestClient_ListMotherAccountsFiltersByMetadata(t *testing.T) {
 	}
 }
 
-// TestClient_PostHeldDepositFromReceivables covers the reconciler path: a held deposit is
-// posted with the receivables account as counterpart instead of @external/BRL.
-func TestClient_PostHeldDepositFromReceivables(t *testing.T) {
+// TestClient_StatementComesFromMidaz is what makes Midaz the source of truth of the statement: a line keeps the date and the
+// words of the bank, whatever the day it was imported.
+func TestClient_StatementComesFromMidaz(t *testing.T) {
 	l := NewLedger(t)
 	c := newClient(l)
-	bank, recv := uniq("@bank_itau"), uniq("@receivables_sumup")
+	ctx := context.Background()
+	bank, other := uniq("@bank_itau"), uniq("@bank_sicredi")
 	l.MustAccount(t, bank, "deposit", "")
-	l.MustAccount(t, recv, "deposit", "")
-	l.Fund(t, recv, "100.00")
+	l.MustAccount(t, other, "deposit", "")
 
-	if err := c.PostDoubleEntryTransaction(context.Background(), bankTx(domain.CreditDebitCredit, "40.00"), bank, recv); err != nil {
-		t.Fatalf("held deposit from receivables: %v", err)
+	at := func(day, hour int) time.Time { return time.Date(2026, 3, day, hour, 30, 0, 0, time.UTC) }
+	old := func(kind domain.CreditDebitType, value string, when time.Time) domain.BankTransaction {
+		tx := bankTx(kind, value)
+		tx.BookingDateTime = when
+		return tx
 	}
-	l.AssertBalance(t, bank, "40", "0")
-	l.AssertBalance(t, recv, "60", "0")
+	first := old(domain.CreditDebitCredit, "250.00", at(10, 0))
+	first.CounterpartyName, first.Description = "Maria", strings.Repeat("ç", 300)
+	last := old(domain.CreditDebitDebit, "80.10", at(12, 23))
+	future := old(domain.CreditDebitCredit, "1.00", time.Now().Add(3*time.Hour))
+	for _, tx := range []domain.BankTransaction{first, last, future} {
+		if err := c.PostDoubleEntryTransaction(ctx, tx, bank); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := c.PostDoubleEntryTransaction(ctx, old(domain.CreditDebitCredit, "9.00", at(11, 0)), other); err != nil {
+		t.Fatal(err)
+	}
+
+	list := func(from, to time.Time, want int) map[string]domain.LedgerLine {
+		t.Helper()
+		out := map[string]domain.LedgerLine{}
+		for i := 0; i < 40; i++ { // Midaz writes the operations after it answers
+			lines, err := c.ListBankLines(ctx, bank, from, to)
+			if err != nil {
+				t.Fatal(err)
+			}
+			out = map[string]domain.LedgerLine{}
+			for _, line := range lines {
+				out[line.BankTransactionID] = line
+			}
+			if len(lines) == want {
+				return out
+			}
+			time.Sleep(250 * time.Millisecond)
+		}
+		t.Fatalf("%v to %v: %d lines, want %d: %+v", from, to, len(out), want, out)
+		return nil
+	}
+	march := list(at(1, 0), at(31, 0), 2)
+	got := march[first.ID]
+	if got.Direction != domain.DirectionCredit || !got.Amount.Equal(first.Amount) || !got.BookedAt.Equal(first.BookingDateTime) || got.CounterpartyName != "Maria" ||
+		got.PaymentType != "PIX" || got.Description != strings.Repeat("ç", 256) || got.MidazTransactionID == "" {
+		t.Fatalf("line changed on the way: %+v", got)
+	}
+	if got = march[last.ID]; got.Direction != domain.DirectionDebit || !got.Amount.Equal(last.Amount) || !got.BookedAt.Equal(last.BookingDateTime) {
+		t.Fatalf("line changed on the way: %+v", got)
+	}
+	list(at(10, 0), at(11, 0), 1)
+	list(at(12, 0), at(12, 0), 1) // both days are included, to the last minute
+	today := list(time.Now().AddDate(0, 0, -1), time.Now().AddDate(0, 0, 1), 1)
+	if got = today[future.ID]; got.BookedAt.Unix() != future.BookingDateTime.Unix() {
+		t.Fatalf("a line dated ahead of Midaz keeps the date of the bank: %+v", got)
+	}
+
+	t.Run("more lines than Midaz lists at once", func(t *testing.T) {
+		for i := 0; i < 120; i++ {
+			if err := c.PostDoubleEntryTransaction(ctx, old(domain.CreditDebitCredit, "1.00", at(20, 0)), bank); err != nil {
+				t.Fatal(err)
+			}
+		}
+		list(at(20, 0), at(20, 0), 120)
+	})
 }
 
 // Ownership is checked on the metadata, which Midaz omits from GET /accounts/alias/{alias}.

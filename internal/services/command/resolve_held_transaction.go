@@ -3,8 +3,6 @@ package command
 import (
 	"context"
 	"errors"
-	"fmt"
-	"strings"
 
 	"github.com/LerianStudio/midaz-plugin-openfinance/internal/domain"
 )
@@ -12,147 +10,74 @@ import (
 var (
 	ErrHeldTxNotFound    = errors.New("bank transaction not found")
 	ErrHeldTxNotAwaiting = errors.New("bank transaction is not awaiting reconciliation")
-	ErrHeldTxConflict    = errors.New("bank transaction was already posted differently")
+	ErrHeldTxConflict    = errors.New("bank transaction was already resolved differently")
+	// ErrHeldTxNotPosted: ingested by an earlier version and not in Midaz yet. The next sync cycle posts it.
+	ErrHeldTxNotPosted = errors.New("bank transaction is not in Midaz yet")
 )
 
-// HeldStorage is what resolving held lines needs from persistence.
+// HeldStorage is what resolving the lines awaiting reconciliation needs from persistence.
 type HeldStorage interface {
 	domain.StorageRepository
 	domain.HeldTransactionRepository
 }
 
-// ResolveHeldTransactionUseCase lets the external reconciler finish a held bank line, either by
-// having this plugin post it with a chosen source, or by recording that it was posted elsewhere
-// (e.g. the receivables plugin settlement, which posts receivables -> bank account).
+// ResolveHeldTransactionUseCase records what the external reconciler decided about a deposit. It posts
+// nothing: the deposit went to Midaz when it arrived.
 type ResolveHeldTransactionUseCase struct {
 	storage HeldStorage
-	ledger  LedgerPoster
 }
 
-func NewResolveHeldTransactionUseCase(storage HeldStorage, ledger LedgerPoster) *ResolveHeldTransactionUseCase {
-	return &ResolveHeldTransactionUseCase{storage: storage, ledger: ledger}
+func NewResolveHeldTransactionUseCase(storage HeldStorage) *ResolveHeldTransactionUseCase {
+	return &ResolveHeldTransactionUseCase{storage: storage}
 }
 
-// PostHeldInput: SourceAccountAlias is the Midaz account the deposit comes from. When empty
-// Midaz's @external/BRL account is used, i.e. "not a receivable".
-type PostHeldInput struct {
-	BankTransactionID  string
-	SourceAccountAlias string
-}
-
-// PostHeld posts a held line to Midaz with the source decided by the reconciler.
-func (uc *ResolveHeldTransactionUseCase) PostHeld(ctx context.Context, in PostHeldInput) (*domain.ProcessedTransaction, error) {
-	held, err := uc.storage.FindProcessedTransaction(ctx, in.BankTransactionID)
-	if err != nil {
+// Release records that a deposit is not the money of sales.
+func (uc *ResolveHeldTransactionUseCase) Release(ctx context.Context, bankTxID string) (*domain.ProcessedTransaction, error) {
+	line, err := uc.storage.FindProcessedTransaction(ctx, bankTxID)
+	switch {
+	case err != nil:
 		return nil, err
-	}
-	if held == nil {
+	case line == nil:
 		return nil, ErrHeldTxNotFound
+	case line.Status != domain.TxStatusAwaitingReconciliation:
+		return line, ErrHeldTxNotAwaiting
 	}
-	if held.Status != domain.TxStatusAwaitingReconciliation {
-		return held, ErrHeldTxNotAwaiting
-	}
-	if held.Transaction == nil {
-		return held, fmt.Errorf("held bank transaction %s has no stored payload", in.BankTransactionID)
-	}
-
-	conn, err := uc.storage.FindConnectionByID(ctx, held.ConnectionID)
-	if err != nil {
-		return held, err
-	}
-	if conn == nil {
-		return held, fmt.Errorf("bank connection %s of held transaction not found", held.ConnectionID)
-	}
-
-	// Default (no source given): the deposit is not a receivable and comes from @external/BRL.
-	source := strings.TrimSpace(in.SourceAccountAlias)
-	if source == "" {
-		source = domain.ExternalBRLAccountAlias
-	} else if source != domain.ExternalBRLAccountAlias {
-		source = domain.NormalizeAccountAlias(source) // legacy "/" aliases are rejected by Midaz
-	}
-
-	claimed, err := uc.storage.ClaimHeldTransaction(ctx, in.BankTransactionID)
-	if err != nil {
-		return held, err
-	}
-	if !claimed {
-		return held, ErrHeldTxNotAwaiting
-	}
-
-	if err := uc.ledger.PostDoubleEntryTransaction(ctx, *held.Transaction, conn.MidazAccountAlias, source); err != nil {
-		_ = uc.storage.UnclaimHeldTransaction(ctx, in.BankTransactionID)
-		return held, fmt.Errorf("failed to post held transaction to Midaz: %w", err)
-	}
-
-	code := MidazCodeForBankTx(in.BankTransactionID)
-	if _, err := uc.storage.ResolveHeldTransaction(ctx, in.BankTransactionID, domain.TxStatusPostedAfterReconciliation, code, source); err != nil {
-		return held, fmt.Errorf("posted %s to Midaz but failed to record it: %w", in.BankTransactionID, err)
-	}
-
-	return uc.storage.FindProcessedTransaction(ctx, in.BankTransactionID)
+	return uc.resolve(ctx, line, domain.TxStatusPostedAfterReconciliation, "")
 }
 
-// MarkSettledInput records a held line that was posted in Midaz by another component.
+// MarkSettledInput tells which transaction wrote off the sales a deposit paid.
 type MarkSettledInput struct {
 	BankTransactionID    string
 	MidazTransactionCode string
-	ConnectionID         string // only needed when the line was never ingested here
-	Status               string // defaults to SETTLED_VIA_RECEIVABLES
 }
 
-// MarkSettled resolves a held line without posting anything (the posting already exists).
-// Idempotent for the same Midaz code; a conflict is returned if the line was already posted
-// by this plugin, because that would mean the deposit exists twice in Midaz.
+// MarkSettled records that the sales a deposit paid were written off in Midaz by the receivables plugin.
+// Idempotent for the same transaction.
 func (uc *ResolveHeldTransactionUseCase) MarkSettled(ctx context.Context, in MarkSettledInput) (*domain.ProcessedTransaction, error) {
-	status := in.Status
-	if status == "" {
-		status = domain.TxStatusSettledViaReceivables
-	}
-
-	existing, err := uc.storage.FindProcessedTransaction(ctx, in.BankTransactionID)
-	if err != nil {
+	line, err := uc.storage.FindProcessedTransaction(ctx, in.BankTransactionID)
+	switch {
+	case err != nil:
 		return nil, err
+	case line == nil:
+		return nil, ErrHeldTxNotFound
+	case line.Status == domain.TxStatusSettledViaReceivables && line.SettlementCode == in.MidazTransactionCode:
+		return line, nil
+	case line.Status != domain.TxStatusAwaitingReconciliation:
+		return line, ErrHeldTxConflict
 	}
+	return uc.resolve(ctx, line, domain.TxStatusSettledViaReceivables, in.MidazTransactionCode)
+}
 
-	if existing == nil {
-		if in.ConnectionID == "" {
-			return nil, ErrHeldTxNotFound
-		}
-		conn, err := uc.storage.FindConnectionByID(ctx, in.ConnectionID)
-		if err != nil {
-			return nil, err
-		}
-		if conn == nil {
-			return nil, fmt.Errorf("%w: connection %s", ErrNotFound, in.ConnectionID)
-		}
-		if err := uc.storage.RecordProcessedTransaction(ctx, &domain.ProcessedTransaction{
-			ConnectionID:         in.ConnectionID,
-			BankTransactionID:    in.BankTransactionID,
-			MidazTransactionCode: in.MidazTransactionCode,
-			Status:               status,
-		}); err != nil {
-			return nil, err
-		}
-		return uc.storage.FindProcessedTransaction(ctx, in.BankTransactionID)
+func (uc *ResolveHeldTransactionUseCase) resolve(ctx context.Context, line *domain.ProcessedTransaction, status, settlementCode string) (*domain.ProcessedTransaction, error) {
+	if line.MidazTransactionCode == "" {
+		return line, ErrHeldTxNotPosted
 	}
-
-	switch existing.Status {
-	case domain.TxStatusAwaitingReconciliation:
-		ok, err := uc.storage.ResolveHeldTransaction(ctx, in.BankTransactionID, status, in.MidazTransactionCode, "")
-		if err != nil {
-			return existing, err
-		}
-		if !ok {
-			return existing, ErrHeldTxConflict
-		}
-		return uc.storage.FindProcessedTransaction(ctx, in.BankTransactionID)
-	case status:
-		if existing.MidazTransactionCode == in.MidazTransactionCode || in.MidazTransactionCode == "" {
-			return existing, nil
-		}
-		return existing, ErrHeldTxConflict
-	default:
-		return existing, ErrHeldTxConflict
+	ok, err := uc.storage.ResolveHeldTransaction(ctx, line.BankTransactionID, status, settlementCode)
+	if err != nil {
+		return line, err
 	}
+	if !ok {
+		return line, ErrHeldTxConflict
+	}
+	return uc.storage.FindProcessedTransaction(ctx, line.BankTransactionID)
 }
