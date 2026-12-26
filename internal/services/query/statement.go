@@ -44,6 +44,7 @@ type StatementView struct {
 	BookingDate        time.Time       `json:"bookingDateTime"`
 	Opening            bool            `json:"opening,omitempty"` // what the account already had, not money that came in
 	MidazTransactionID string          `json:"midazTransactionId"`
+	SyncedAt           *time.Time      `json:"syncedAt,omitempty"` // when it arrived; only for the internal services
 }
 
 // TransactionView is a line of the statement and where its reconciliation stands.
@@ -53,8 +54,34 @@ type TransactionView struct {
 	ReconciliationFlag bool   `json:"reconciliationFlag"`
 }
 
-// Statement returns every line of the filter, newest first. Limit and Offset are ignored.
+// Statement returns every line of the filter, newest first, with when each one arrived. Limit and Offset are ignored.
 func (uc *OverviewUseCase) Statement(ctx context.Context, filter domain.StatementFilter) ([]StatementView, error) {
+	lines, err := uc.statement(ctx, filter)
+	if err != nil {
+		return nil, err
+	}
+	records, err := uc.records(ctx, lines)
+	if err != nil {
+		return nil, err
+	}
+	for i := range lines {
+		if record, ok := records[lines[i].ID]; ok {
+			lines[i].SyncedAt = &record.SyncedAt
+		}
+	}
+	return lines, nil
+}
+
+// records returns, by bank id, what the plugin keeps of the lines.
+func (uc *OverviewUseCase) records(ctx context.Context, lines []StatementView) (map[string]domain.ProcessedTransaction, error) {
+	ids := make([]string, 0, len(lines))
+	for _, l := range lines {
+		ids = append(ids, l.ID)
+	}
+	return uc.repo.FindLines(ctx, ids)
+}
+
+func (uc *OverviewUseCase) statement(ctx context.Context, filter domain.StatementFilter) ([]StatementView, error) {
 	conns, err := uc.connections(ctx, filter.CompanyID)
 	if err != nil {
 		return nil, err
@@ -169,7 +196,7 @@ func (uc *OverviewUseCase) Line(ctx context.Context, id string) (*StatementView,
 
 // ListTransactions returns one page of the statement, newest first, and the totals of the filter.
 func (uc *OverviewUseCase) ListTransactions(ctx context.Context, filter domain.StatementFilter) ([]TransactionView, *domain.StatementTotals, error) {
-	lines, err := uc.Statement(ctx, filter)
+	lines, err := uc.statement(ctx, filter)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -189,11 +216,7 @@ func (uc *OverviewUseCase) ListTransactions(ctx context.Context, filter domain.S
 	lines = lines[min(max(filter.Offset, 0), len(lines)):]
 	lines = lines[:min(limit, maxStatementLimit, len(lines))]
 
-	ids := make([]string, 0, len(lines))
-	for _, l := range lines {
-		ids = append(ids, l.ID)
-	}
-	records, err := uc.repo.FindLines(ctx, ids)
+	records, err := uc.records(ctx, lines)
 	if err != nil {
 		return nil, nil, err
 	}

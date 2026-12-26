@@ -188,7 +188,7 @@ the receivables plugin and in the Arcv reconciler; required at startup, min 32 c
 
 | Method | Route | Purpose |
 | --- | --- | --- |
-| `GET` | `/v1/internal/statement?companyId=&connectionId=&type=&from=&to=&q=` | Every line of the filter, read from Midaz, newest first and without pages. `opening` marks the opening balance |
+| `GET` | `/v1/internal/statement?companyId=&connectionId=&type=&from=&to=&q=` | Every line of the filter, read from Midaz, newest first and without pages. `opening` marks the opening balance, and `syncedAt` says when the line arrived |
 | `GET` | `/v1/internal/statement/{bankTransactionId}` | One line, read from Midaz |
 | `GET` | `/v1/transactions/awaiting-reconciliation?connectionId=&limit=&offset=` | Deposits waiting for the decision (also under `/v1/internal/...`) |
 | `POST` | `/v1/internal/transactions/{bankTransactionId}/post` | The deposit is not the money of sales. Posts nothing |

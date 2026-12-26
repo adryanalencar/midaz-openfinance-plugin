@@ -85,6 +85,8 @@ func TestEveryRouteWorks(t *testing.T) {
 	require.Len(t, items(e.call("", "GET", "/v1/internal/statement?q=linha&companyId="+s.company, "", 200)), 3)
 	require.Empty(t, items(e.call("", "GET", "/v1/internal/statement?companyId="+uuid.NewString(), "", 200)))
 	require.Equal(t, "Linha L1", field(e.call("", "GET", "/v1/internal/statement/L1", "", 200), "description"))
+	require.Contains(t, fmt.Sprint(e.call("", "GET", "/v1/internal/statement/L1", "", 200)), "syncedAt")
+	require.NotContains(t, fmt.Sprint(e.call(s.company, "GET", "/v1/transactions", "", 200)), "syncedAt")
 
 	s.mu.Lock()
 	s.lines = append(s.lines, line("L4", 7, "DEBIT"))
