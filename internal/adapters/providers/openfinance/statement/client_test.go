@@ -60,7 +60,7 @@ func TestFetchTransactionsSuccess(t *testing.T) {
 		resp.Data = []AccountTransactionData{
 			{
 				TransactionID:                  "TX-100",
-				CompletedAuthorisedPaymentType: "PIX",
+				CompletedAuthorisedPaymentType: "TRANSACAO_EFETIVADA",
 				CreditDebitType:                "CREDITO",
 				TransactionName:                "PIX RECEBIDO EMPRESA ABC",
 				Type:                           "PIX",
@@ -92,6 +92,8 @@ func TestFetchTransactionsSuccess(t *testing.T) {
 	assert.Equal(t, "TX-100", tx.ID)
 	assert.Equal(t, domain.CreditDebitCredit, tx.CreditDebitType)
 	assert.Equal(t, "250.75", tx.Amount.StringFixed(2))
+	assert.Equal(t, "PIX", tx.PaymentType)
+	assert.False(t, tx.Pending)
 	assert.Equal(t, "PIX RECEBIDO EMPRESA ABC", tx.Description)
 	assert.Equal(t, "12345678000199", tx.RawMetadata["partie_cnpj_cpf"])
 	assert.Equal(t, "12345678000199", tx.PayerDocument)
