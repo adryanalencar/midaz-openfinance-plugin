@@ -46,6 +46,42 @@ type outside struct {
 	items    map[string]string         // company by Pluggy item; the item's only bank account has the id "acc-"+item
 	lines    []map[string]any          // of every bank account
 	down     bool                      // Midaz answers 503
+
+	operations map[string][]map[string]any // Midaz operations by account id
+}
+
+// post keeps the legs of a transaction as operations, like Midaz does.
+func (o *outside) post(r *http.Request) string {
+	type leg struct {
+		AccountAlias string         `json:"accountAlias"`
+		Amount       map[string]any `json:"amount"`
+		Metadata     map[string]any `json:"metadata"`
+	}
+	var tx struct {
+		Description     string    `json:"description"`
+		TransactionDate time.Time `json:"transactionDate"`
+		Send            struct {
+			Source struct {
+				From []leg `json:"from"`
+			} `json:"source"`
+			Distribute struct {
+				To []leg `json:"to"`
+			} `json:"distribute"`
+		} `json:"send"`
+	}
+	_ = json.NewDecoder(r.Body).Decode(&tx)
+	id := uuid.NewString()
+	for kind, legs := range map[string][]leg{"DEBIT": tx.Send.Source.From, "CREDIT": tx.Send.Distribute.To} {
+		for _, l := range legs {
+			for account, a := range o.accounts {
+				if a["alias"] == l.AccountAlias {
+					o.operations[account] = append(o.operations[account], map[string]any{"id": uuid.NewString(), "transactionId": id, "type": kind,
+						"description": tx.Description, "amount": l.Amount, "createdAt": tx.TransactionDate, "metadata": l.Metadata})
+				}
+			}
+		}
+	}
+	return id
 }
 
 func (o *outside) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -89,7 +125,9 @@ func (o *outside) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	wanted := parts[len(parts)-1]
 	switch {
 	case parts[0] == "transactions":
-		answer(201, map[string]any{"id": uuid.NewString()})
+		answer(201, map[string]any{"id": o.post(r)})
+	case wanted == "operations":
+		answer(200, map[string]any{"items": o.operations[parts[1]]})
 	case r.Method == "POST":
 		var account map[string]any
 		_ = json.NewDecoder(r.Body).Decode(&account)
@@ -152,7 +190,7 @@ func newEnv(t *testing.T) *env {
 	t.Cleanup(func() { db.Close() })
 	require.NoError(t, postgres.NewMigrator(db, &libLog.NoneLogger{}).MigrateUp(t.Context()))
 
-	world := &outside{accounts: map[string]map[string]any{}, items: map[string]string{}}
+	world := &outside{accounts: map[string]map[string]any{}, items: map[string]string{}, operations: map[string][]map[string]any{}}
 	server := httptest.NewServer(world)
 	t.Cleanup(server.Close)
 
@@ -173,11 +211,11 @@ func newEnv(t *testing.T) *env {
 		httpIn.NewSyncHandler(command.NewSyncTransactionsUseCase(bank, ledger, repo), query.NewGetSyncStatusUseCase(bank.GetName(), repo)),
 		httpIn.NewWebhookHandler(command.NewHandlePluggyWebhookUseCase(cfg, bank, repo, ledger, logger), cfg.PluggyWebhookSecrets()),
 		httpIn.NewPluggyHandler(bank, command.NewCreatePluggyConnectionUseCase(bank, ledger, repo, cfg)),
-		httpIn.NewInternalHandler(repo, command.NewResolveHeldTransactionUseCase(repo, ledger)),
+		httpIn.NewInternalHandler(repo, command.NewResolveHeldTransactionUseCase(repo)),
 		internalToken, gatewayToken,
 	)
 	httpIn.NewMotherAccountHandler(ledger).Register(app)
-	httpIn.NewOverviewHandler(query.NewOverviewUseCase(repo, bank, logger)).Register(app)
+	httpIn.NewOverviewHandler(query.NewOverviewUseCase(repo, ledger, bank, logger)).Register(app)
 	return &env{outside: world, t: t, app: app, db: db, called: map[string]bool{}, cnpjs: map[string]string{}}
 }
 

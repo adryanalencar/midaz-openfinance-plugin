@@ -127,7 +127,7 @@ func (uc *HandlePluggyWebhookUseCase) handleTransactions(ctx context.Context, ev
 
 	uc.logger.Infof("Fetched %d transactions from Pluggy webhook for account %s", len(txs), event.AccountID)
 
-	// 3. Ingest each transaction: post directly, or hold credits of reconciliation-enabled connections
+	// 3. Post each transaction to Midaz
 	ingestor := NewTransactionIngestor(uc.storageRepo, uc.midazClient)
 	syncedCount := 0
 	heldCount := 0
@@ -139,12 +139,12 @@ func (uc *HandlePluggyWebhookUseCase) handleTransactions(ctx context.Context, ev
 		switch outcome {
 		case IngestPosted:
 			syncedCount++
-		case IngestHeld:
+		case IngestAwaiting:
 			heldCount++
 		}
 	}
 
-	uc.logger.Infof("Webhook ingestion: %d transaction(s) posted to Midaz, %d held awaiting reconciliation", syncedCount, heldCount)
+	uc.logger.Infof("Webhook ingestion: %d transaction(s) posted to Midaz, plus %d awaiting reconciliation", syncedCount, heldCount)
 
 	// 4. Update sync checkpoint, without moving the date the worker resumes from
 	var lastBookingDate time.Time

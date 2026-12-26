@@ -16,7 +16,7 @@ The plugin supports dual operational modes:
   - [The Double-Credit Hazard & Architectural Challenge](#1-the-double-credit-hazard--architectural-challenge)
   - [Multi-Tenant Subaccount Topology in Midaz](#2-multi-tenant-subaccount-topology-in-midaz)
   - [The reconciliation_enabled rule](#3-the-reconciliation_enabled-rule)
-  - [API for held lines](#4-api-for-held-lines)
+  - [API for the reconciler](#4-api-for-the-reconciler)
 - [Operational Architecture](#operational-architecture)
 - [Database Governance & Migrations](#database-governance--migrations)
 - [Setup & Configuration](#setup--configuration)
@@ -41,7 +41,8 @@ The plugin supports dual operational modes:
 
 - **Strict V1 Scope (Read-Only Mirroring):** Focuses entirely on bank statement line mirroring and continuous ledger synchronization. No payment initiation risk in V1.
 - **Double-Entry Balance Guarantees:** Every bank deposit or withdrawal is balanced against Midaz's single auto-created external account (`@external/BRL`); the origin goes in the `origin`/`provider` metadata.
-- **Hold for reconciliation:** On connections flagged with `reconciliation_enabled: true`, deposits are held (not posted) until the external Arcv reconciler decides their Midaz source, so acquirer deposits can be settled from the receivables wallet instead of external clearing, eliminating the double-credit hazard.
+- **Midaz is the source of truth:** Every line the bank settled is posted when it arrives, deposits included, with the date of the bank. The statement this plugin serves is read back from Midaz.
+- **Reconciliation:** On connections flagged with `reconciliation_enabled: true`, deposits also wait for the external Arcv reconciler to tell if they are the money of sales. Those sales are then written off against `@external/BRL`, so the money is never counted twice.
 - **Multi-Tenant Mother Account Hierarchy:** Supports structuring mirrored bank accounts as direct subaccounts under a merchant's Master CNPJ profile (`parentAccountId = mother_account_id`).
 - **Mathematical Decimal Precision:** Zero floating-point rounding errors. Uses fixed-point scaling (`shopspring/decimal`) converted to integer amounts with `scale: 2`.
 - **Real-Time Webhook Ingestion:** Ingests statements instantaneously upon Pluggy webhook notifications (`transactions/created`) using modern v2 cursor-based pagination (`/v2/transactions`).
@@ -143,9 +144,9 @@ flowchart TD
 
     ACQ_SUMUP -.->|"2. D+0 Net Claim (pending: true)"| REC_WALLET
     ACQ_SUMUP -.->|"2. D+0 MDR Discount"| MDR_REV
-    REC_WALLET ==>|"D+X Repasse Conciliado (commit + transfer)"| BANK_SICREDI
+    REC_WALLET ==>|"D+X Baixa das Vendas Conciliadas"| EXT_OF
     REC_WALLET ==>|"D+X Deducoes / Aluguel POS"| FEES_SUB
-    EXT_OF -->|"Transacoes Nao-Cartao (PIX / TED)"| BANK_SICREDI
+    EXT_OF ==>|"Todo Lancamento do Extrato, na Chegada"| BANK_SICREDI
 ```
 
 ---
@@ -156,44 +157,50 @@ This plugin does not talk to any reconciliation engine. The external Arcv reconc
 the reconciliation and calls this plugin's internal API.
 
 * Lines the bank has not settled (`PENDING` at Pluggy: blocked, scheduled) are left out until they are.
-* Connection **without** `reconciliation_enabled`: every line is posted to Midaz right away
-  (credits come from `@external/BRL`).
-* Connection **with** `reconciliation_enabled`:
-  * **Debits** are posted right away.
-  * **Credits (deposits) are NOT posted.** They are stored with status `AWAITING_RECONCILIATION`
-    and stay there, with no timeout, until the reconciler decides. If the deposit is paired with
-    receivables, its Midaz source must be the receivables account, and a Midaz transaction
-    cannot have its source changed afterwards, so nothing is posted before the decision.
+* **Every other line is posted to Midaz when it arrives**, against `@external/BRL` and with the date of the bank.
+* On a connection with `reconciliation_enabled`, a **deposit** also gets the status `AWAITING_RECONCILIATION` and
+  keeps it, with no timeout, until the reconciler decides. The decision never touches the deposit in Midaz.
 
 ```mermaid
 flowchart TD
     Line["Bank line (sync worker, manual sync or Pluggy webhook)"] --> Dup{"Already ingested?"}
     Dup -->|Yes| Skip["Skip"]
-    Dup -->|No| Flag{"Credit on a connection with reconciliation_enabled?"}
-    Flag -->|No| Post["Post to Midaz now (counterpart = @external/BRL)"]
-    Flag -->|Yes| Hold["Store as AWAITING_RECONCILIATION (no Midaz posting)"]
-    Hold --> Decision{"Reconciler decision"}
-    Decision -->|"Paired with receivables"| Settle["Receivables plugin posts receivables -> bank account, then mark-processed here (SETTLED_VIA_RECEIVABLES)"]
+    Dup -->|No| Post["Post to Midaz (counterpart = @external/BRL, date of the bank)"]
+    Post --> Flag{"Credit on a connection with reconciliation_enabled?"}
+    Flag -->|No| Done["POSTED_DIRECT"]
+    Flag -->|Yes| Wait["AWAITING_RECONCILIATION"]
+    Wait --> Decision{"Reconciler decision"}
+    Decision -->|"Paired with receivables"| Settle["Receivables plugin writes off receivables -> @external/BRL, then mark-processed here (SETTLED_VIA_RECEIVABLES)"]
     Decision -->|"Not a receivable / other source"| Release["POST /v1/internal/transactions/{id}/post here (POSTED_AFTER_RECONCILIATION)"]
 ```
 
-### 4. API for held lines
+A deposit of sales has two transactions in Midaz: the deposit (`@external/BRL` -> bank account) and the write-off
+(receivables -> `@external/BRL`). Together they leave the balances as a transfer from the receivables to the bank would.
+
+**Deploy:** this version and the one of the receivables plugin that writes off against `@external/BRL` go up together, with the
+reconciler stopped. This one with the older receivables plugin would count the deposit twice; the reverse would leave it out.
+Deposits an earlier version held are posted by the sync worker in its first cycle.
+
+### 4. API for the reconciler
 
 Internal routes require `Authorization: Bearer <INTERNAL_API_TOKEN>` (the same token configured in
 the receivables plugin and in the Arcv reconciler; required at startup, min 32 chars). Any other call gets `401`.
 
 | Method | Route | Purpose |
 | --- | --- | --- |
-| `GET` | `/v1/transactions/awaiting-reconciliation?connectionId=&limit=&offset=` | List held credits (also under `/v1/internal/...`) |
-| `POST` | `/v1/internal/transactions/{bankTransactionId}/post` | Post a held line. Body `{"sourceAccountAlias": "@merchant_receivables"}`; omit it to use `@external/BRL` |
-| `POST` | `/v1/internal/transactions/mark-processed` | Record that a held line was posted elsewhere. Body `{"bankTransactionId", "midazTransactionCode", "status"?}` |
+| `GET` | `/v1/internal/statement?companyId=&connectionId=&type=&from=&to=&q=` | Every line of the filter, read from Midaz, newest first and without pages. `opening` marks the opening balance |
+| `GET` | `/v1/internal/statement/{bankTransactionId}` | One line, read from Midaz |
+| `GET` | `/v1/transactions/awaiting-reconciliation?connectionId=&limit=&offset=` | Deposits waiting for the decision (also under `/v1/internal/...`) |
+| `POST` | `/v1/internal/transactions/{bankTransactionId}/post` | The deposit is not the money of sales. Posts nothing |
+| `POST` | `/v1/internal/transactions/mark-processed` | The sales it paid were written off. Body `{"bankTransactionId", "midazTransactionCode"}` |
+
+The statement answers `502` when Midaz does not: a part of the money is never shown as if it were the whole.
 
 Each held line carries `transaction.payerDocument`, the CNPJ of who sent the money, when the bank
 informs it. The reconciler uses it to recognise the acquirer. CPFs are never stored in this field.
 
-Posting is guarded by an atomic claim, so a line is never posted twice. A second `post`, or a
-`mark-processed` for a line this plugin already posted, answers `409`. A failed Midaz post
-returns the line to `AWAITING_RECONCILIATION`.
+A second `post`, or a `mark-processed` with another transaction for a deposit already decided, answers `409`. So does a decision
+about a deposit an earlier version held and that is not in Midaz yet.
 
 ### 5. Companies and access
 
@@ -286,6 +293,7 @@ The plugin manages its own PostgreSQL schema independently using `golang-migrate
    - `000004_external_brl_and_midaz_safe_aliases`: Drops the per-connection clearing alias (the counterpart is always `@external/BRL`) and rewrites legacy `/` aliases with `_`.
    - `000005_hold_transactions_for_reconciliation`: Persists `status`, payload and source of each bank line so credits can be held as `AWAITING_RECONCILIATION`, and drops the old `matcher_context_id` column.
    - `000006_bank_name_and_active_status`: Widens `bank_compe` so it fits institution names, and turns Pluggy connections saved as `UPDATED`/`UPDATING` into `ACTIVE`, so the sync worker picks them up.
+   - `000010_post_deposits_on_arrival`: Adds the transaction that wrote off the sales of a deposit (`settlement_transaction_code`) and frees lines left in `POSTING`.
 
 ---
 
@@ -496,7 +504,7 @@ Read-only routes behind the plugin screens. All answer `{"items": [...], "count"
 | :--- | :--- | :--- |
 | `GET` | `/v1/accounts` | Connected bank accounts, whatever their status. `balance`, `number` and `branchCode` come live from Pluggy and are omitted when it does not answer. |
 | `GET` | `/v1/consents` | Authorizations given at the banks, one per consent (it may cover several accounts). `expiresAt` and `permissions` come live from Pluggy. |
-| `GET` | `/v1/transactions?connectionId=&type=&from=&to=&q=&limit=&offset=` | Ingested bank lines, newest first (`limit` 100 by default, 500 at most). `from` and `to` are booking days, `q` is part of the description or of the counterparty name. `counterpartyName` (who sent or received) and `paymentType` (`PIX`, `TED`, `BOLETO`...) come when the bank informs them. Also returns `total`, `credit` and `debit` of the whole filter; the amounts leave the opening balance out. `type` is `CREDIT` or `DEBIT` and `amount` is always positive. |
+| `GET` | `/v1/transactions?connectionId=&type=&from=&to=&q=&limit=&offset=` | The bank statement as Midaz has it, newest first (`limit` 100 by default, 500 at most). `from` and `to` are booking days, `q` is part of the description or of the counterparty name. `counterpartyName` (who sent or received) and `paymentType` (`PIX`, `TED`, `BOLETO`...) come when the bank informs them. Also returns `total`, `credit` and `debit` of the whole filter; the amounts leave the opening balance out. `type` is `CREDIT` or `DEBIT` and `amount` is always positive. |
 
 Like the other user-facing `/v1` routes, they have no authentication of their own.
 
@@ -517,7 +525,7 @@ curl -X POST http://localhost:8085/v1/sync \
 
 | Method | Endpoint | Description |
 | :--- | :--- | :--- |
-| `POST` | `/v1/internal/transactions/mark-processed` | Internal (token): records that a held bank line was settled elsewhere (e.g. receivables plugin settlement). |
+| `POST` | `/v1/internal/transactions/mark-processed` | Internal (token): records that the sales a deposit paid were written off by the receivables plugin. |
 | `GET` | `/v1/internal/transactions/changes?since=&afterId=&limit=` | Internal (token): bank lines of every company, oldest ingestion first, without opening balances. `since` and `afterId` are the `syncedAt` and `id` of the last line read. |
 | `GET` | `/v1/internal/loans?companyId=` | Internal (token): credit contracts read live from the provider (Pluggy `GET /loans`). `failed` counts the authorizations that did not answer, such as the ones without loans. |
 
@@ -525,11 +533,10 @@ curl -X POST http://localhost:8085/v1/sync \
 ```json
 {
   "bankTransactionId": "OFP-SICREDI-998877",
-  "midazTransactionCode": "MIDAZ-MULTI-777",
-  "status": "SETTLED_VIA_RECEIVABLES"
+  "midazTransactionCode": "MIDAZ-MULTI-777"
 }
 ```
-* **Behavior:** Idempotently records the transaction ID in `processed_transactions` with status `SETTLED_VIA_RECEIVABLES`, ensuring Open Finance bypasses direct double-entry creation and prevents double-crediting the merchant's account.
+* **Behavior:** Idempotently records the transaction that wrote off the sales, next to the one of the deposit, with status `SETTLED_VIA_RECEIVABLES`. Nothing is posted: the deposit went to Midaz when it arrived.
 
 ---
 

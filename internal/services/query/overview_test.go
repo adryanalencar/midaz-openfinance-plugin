@@ -49,7 +49,7 @@ func TestListAccountsKeepsAccountsWhenProviderFails(t *testing.T) {
 		"item-1": {{ID: "a1", Number: "123-4", Balance: &balance}, {ID: "other"}},
 	}}
 
-	got, err := NewOverviewUseCase(store, provider, nil).ListAccounts(context.Background(), "")
+	got, err := NewOverviewUseCase(store, nil, provider, nil).ListAccounts(context.Background(), "")
 	require.NoError(t, err)
 	require.Len(t, got, 2)
 	assert.Equal(t, "a1", got[0].ID)
@@ -76,7 +76,7 @@ func TestListConsentsGroupsAccountsOfTheSameConsent(t *testing.T) {
 		"expired": {ExpiresAt: &past},
 		"revoked": {ExpiresAt: &future, RevokedAt: &past},
 	}}
-	uc := NewOverviewUseCase(store, provider, nil)
+	uc := NewOverviewUseCase(store, nil, provider, nil)
 	uc.now = func() time.Time { return now }
 
 	got, err := uc.ListConsents(context.Background(), "")
@@ -92,7 +92,7 @@ func TestListConsentsGroupsAccountsOfTheSameConsent(t *testing.T) {
 
 func TestOverviewWithProviderThatCannotDescribeConnections(t *testing.T) {
 	store := testutil.NewMemStore(domain.BankConnection{ID: "c1", Provider: "openfinance", BankAccountID: "a1", ConsentID: "urn:x"})
-	uc := NewOverviewUseCase(store, directProvider{}, nil)
+	uc := NewOverviewUseCase(store, nil, directProvider{}, nil)
 
 	accounts, err := uc.ListAccounts(context.Background(), "")
 	require.NoError(t, err)
@@ -100,74 +100,4 @@ func TestOverviewWithProviderThatCannotDescribeConnections(t *testing.T) {
 	consents, err := uc.ListConsents(context.Background(), "")
 	require.NoError(t, err)
 	assert.Len(t, consents, 1)
-}
-
-func TestListTransactionsMapsDirectionAndReconciliation(t *testing.T) {
-	ctx := context.Background()
-	store := testutil.NewMemStore(domain.BankConnection{ID: "c1", BankCompe: "Itaú"})
-	add := func(day int, id, creditDebit, status, source string) {
-		require.NoError(t, store.RecordProcessedTransaction(ctx, &domain.ProcessedTransaction{
-			ConnectionID: "c1", BankTransactionID: id, CreditDebit: creditDebit, Status: status, SourceAccountAlias: source,
-			Amount: decimal.NewFromInt(10), BookingDate: time.Date(2026, 12, day, 0, 0, 0, 0, time.UTC),
-			Transaction: &domain.BankTransaction{Description: "line " + id, CounterpartyName: "Maria", PaymentType: "PIX"},
-		}))
-	}
-	add(5, "held", "CREDITO", domain.TxStatusAwaitingReconciliation, "")
-	add(4, "card", "CREDITO", domain.TxStatusPostedAfterReconciliation, "@loja_receivables")
-	add(3, "pix", "CREDITO", domain.TxStatusPostedAfterReconciliation, domain.ExternalBRLAccountAlias)
-	add(2, "debit", "DEBITO", domain.TxStatusPostedDirect, domain.ExternalBRLAccountAlias)
-
-	got, totals, err := NewOverviewUseCase(store, nil, nil).ListTransactions(ctx, domain.StatementFilter{})
-	require.NoError(t, err)
-	assert.Equal(t, 4, totals.Count)
-	type row struct {
-		id, kind string
-		card     bool
-	}
-	rows := []row{}
-	for _, tx := range got {
-		rows = append(rows, row{tx.ID, tx.Type, tx.ReconciliationFlag})
-	}
-	assert.Equal(t, []row{{"held", "CREDIT", true}, {"card", "CREDIT", true}, {"pix", "CREDIT", false}, {"debit", "DEBIT", false}}, rows)
-	assert.Equal(t, "Itaú", got[0].Bank)
-	assert.Equal(t, "line held", got[0].Description)
-	assert.Equal(t, "Maria", got[0].CounterpartyName)
-	assert.Equal(t, "PIX", got[0].PaymentType)
-}
-
-func TestListTransactionsFiltersAndTotals(t *testing.T) {
-	ctx := context.Background()
-	store := testutil.NewMemStore(domain.BankConnection{ID: "c1", BankCompe: "Itaú"})
-	add := func(day int, id, creditDebit, description string, amount int64) {
-		require.NoError(t, store.RecordProcessedTransaction(ctx, &domain.ProcessedTransaction{
-			ConnectionID: "c1", BankTransactionID: id, CreditDebit: creditDebit, Status: domain.TxStatusPostedDirect,
-			Amount: decimal.NewFromInt(amount), BookingDate: time.Date(2026, 12, day, 3, 0, 0, 0, time.UTC),
-			Transaction: &domain.BankTransaction{Description: description, CounterpartyName: "Loja " + id},
-		}))
-	}
-	add(1, domain.OpeningBalancePrefix+"c1", "CREDITO", "Saldo inicial", 1000)
-	add(2, "pix", "CREDITO", "PIX Maria", 70)
-	add(3, "rent", "DEBITO", "Aluguel", 50)
-	add(4, "pix2", "CREDITO", "PIX João", 30)
-	uc := NewOverviewUseCase(store, nil, nil)
-	day := func(d int) *time.Time { v := time.Date(2026, 12, d, 0, 0, 0, 0, time.UTC); return &v }
-
-	for name, tc := range map[string]struct {
-		filter        domain.StatementFilter
-		count         int
-		credit, debit int64
-	}{
-		"opening balance is not income": {domain.StatementFilter{}, 4, 100, 50},
-		"totals ignore the page":        {domain.StatementFilter{Limit: 1}, 4, 100, 50},
-		"only debits":                   {domain.StatementFilter{Direction: domain.DirectionDebit}, 1, 0, 50},
-		"search ignores case":           {domain.StatementFilter{Search: "pix"}, 2, 100, 0},
-		"search finds the name":         {domain.StatementFilter{Search: "loja rent"}, 1, 0, 50},
-		"both days are included":        {domain.StatementFilter{From: day(2), To: day(3)}, 2, 70, 50},
-	} {
-		_, totals, err := uc.ListTransactions(ctx, tc.filter)
-		require.NoError(t, err, name)
-		assert.Equal(t, tc.count, totals.Count, name)
-		assert.True(t, totals.Credit.Equal(decimal.NewFromInt(tc.credit)), "%s: credit %s", name, totals.Credit)
-		assert.True(t, totals.Debit.Equal(decimal.NewFromInt(tc.debit)), "%s: debit %s", name, totals.Debit)
-	}
 }

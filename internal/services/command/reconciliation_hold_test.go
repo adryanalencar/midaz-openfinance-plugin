@@ -14,7 +14,7 @@ import (
 )
 
 type postedCall struct {
-	txID, target, source string
+	txID, target string
 }
 
 type fakeLedger struct {
@@ -22,15 +22,11 @@ type fakeLedger struct {
 	err   error
 }
 
-func (f *fakeLedger) PostDoubleEntryTransaction(_ context.Context, tx domain.BankTransaction, target string, src ...string) error {
+func (f *fakeLedger) PostDoubleEntryTransaction(_ context.Context, tx domain.BankTransaction, target string) error {
 	if f.err != nil {
 		return f.err
 	}
-	s := ""
-	if len(src) > 0 {
-		s = src[0]
-	}
-	f.calls = append(f.calls, postedCall{tx.ID, target, s})
+	f.calls = append(f.calls, postedCall{tx.ID, target})
 	return nil
 }
 
@@ -48,7 +44,7 @@ func bankTx(id string, cd domain.CreditDebitType) domain.BankTransaction {
 	}
 }
 
-func TestIngest_ReconciliationEnabledCreditIsHeldWithoutPosting(t *testing.T) {
+func TestIngest_DepositAwaitingReconciliationIsAlreadyInMidaz(t *testing.T) {
 	conn := reconConn()
 	store := testutil.NewMemStore(conn)
 	ledger := &fakeLedger{}
@@ -56,21 +52,52 @@ func TestIngest_ReconciliationEnabledCreditIsHeldWithoutPosting(t *testing.T) {
 
 	out, err := ing.Ingest(context.Background(), &conn, bankTx("TX-CREDIT", domain.CreditDebitCredit))
 	require.NoError(t, err)
-	assert.Equal(t, IngestHeld, out)
-	assert.Empty(t, ledger.calls, "a held deposit must not reach Midaz")
+	assert.Equal(t, IngestAwaiting, out)
+	assert.Equal(t, []postedCall{{"TX-CREDIT", "@loja_checking"}}, ledger.calls)
 
-	held := store.Txs["TX-CREDIT"]
-	require.NotNil(t, held)
-	assert.Equal(t, domain.TxStatusAwaitingReconciliation, held.Status)
-	assert.Empty(t, held.MidazTransactionCode)
-	require.NotNil(t, held.Transaction)
-	assert.Equal(t, "97", held.Transaction.Amount.String())
+	line := store.Txs["TX-CREDIT"]
+	require.NotNil(t, line)
+	assert.Equal(t, domain.TxStatusAwaitingReconciliation, line.Status)
+	assert.Equal(t, "OFP-TX-CREDIT", line.MidazTransactionCode)
+	assert.Nil(t, line.ResolvedAt)
 
-	// A later sync must not post it either (dedup), however long it waits.
+	// A later sync does not post it again, however long it waits.
 	out, err = ing.Ingest(context.Background(), &conn, bankTx("TX-CREDIT", domain.CreditDebitCredit))
 	require.NoError(t, err)
 	assert.Equal(t, IngestSkippedDuplicate, out)
-	assert.Empty(t, ledger.calls)
+	assert.Len(t, ledger.calls, 1)
+}
+
+func TestIngest_DepositMidazRefusedIsAskedForAgain(t *testing.T) {
+	conn := reconConn()
+	store := testutil.NewMemStore(conn)
+	_, err := NewTransactionIngestor(store, &fakeLedger{err: errors.New("midaz down")}).Ingest(context.Background(), &conn, bankTx("TX-CREDIT", domain.CreditDebitCredit))
+	require.Error(t, err)
+	assert.Empty(t, store.Txs)
+}
+
+// Up to a version of the plugin a deposit was only posted once reconciled.
+func TestPostUnposted_BringsOldDepositsToMidaz(t *testing.T) {
+	ctx := context.Background()
+	store := testutil.NewMemStore(reconConn())
+	for _, id := range []string{"OLD", "BROKEN"} {
+		tx := bankTx(id, domain.CreditDebitCredit)
+		line := &domain.ProcessedTransaction{ConnectionID: "conn-rec", BankTransactionID: id, Status: domain.TxStatusAwaitingReconciliation, Transaction: &tx}
+		if id == "BROKEN" {
+			line.Transaction = nil
+		}
+		require.NoError(t, store.RecordProcessedTransaction(ctx, line))
+	}
+	ledger := &fakeLedger{}
+	uc := NewResolveHeldTransactionUseCase(store)
+	_, err := uc.Release(ctx, "OLD")
+	require.ErrorIs(t, err, ErrHeldTxNotPosted, "nothing is decided about money that is not in Midaz")
+
+	require.ErrorContains(t, NewTransactionIngestor(store, ledger).PostUnposted(ctx), "BROKEN")
+	require.Error(t, NewTransactionIngestor(store, ledger).PostUnposted(ctx))
+	assert.Equal(t, []postedCall{{"OLD", "@loja_checking"}}, ledger.calls, "posted once, and the broken one does not stop it")
+	_, err = uc.Release(ctx, "OLD")
+	require.NoError(t, err)
 }
 
 func TestIngest_DebitOnReconciliationConnectionIsPosted(t *testing.T) {
@@ -95,67 +122,47 @@ func TestIngest_ConnectionWithoutFlagPostsDirectly(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, IngestPosted, out)
 	require.Len(t, ledger.calls, 1)
-	assert.Equal(t, "@external/BRL", ledger.calls[0].source)
 	assert.Equal(t, "OFP-TX-PLAIN", store.Txs["TX-PLAIN"].MidazTransactionCode)
 }
 
-func holdOne(t *testing.T) (*testutil.MemStore, *fakeLedger, *ResolveHeldTransactionUseCase) {
+func awaitingOne(t *testing.T) (*testutil.MemStore, *ResolveHeldTransactionUseCase) {
 	conn := reconConn()
 	store := testutil.NewMemStore(conn)
-	ledger := &fakeLedger{}
-	_, err := NewTransactionIngestor(store, ledger).Ingest(context.Background(), &conn, bankTx("TX-H", domain.CreditDebitCredit))
+	_, err := NewTransactionIngestor(store, &fakeLedger{}).Ingest(context.Background(), &conn, bankTx("TX-H", domain.CreditDebitCredit))
 	require.NoError(t, err)
-	return store, ledger, NewResolveHeldTransactionUseCase(store, ledger)
+	return store, NewResolveHeldTransactionUseCase(store)
 }
 
-func TestPostHeld_UsesSourceChosenByReconciler(t *testing.T) {
-	store, ledger, uc := holdOne(t)
+func TestRelease_RecordsTheDecisionOnce(t *testing.T) {
+	store, uc := awaitingOne(t)
 
-	tx, err := uc.PostHeld(context.Background(), PostHeldInput{BankTransactionID: "TX-H", SourceAccountAlias: "@loja_receivables"})
+	tx, err := uc.Release(context.Background(), "TX-H")
 	require.NoError(t, err)
-	require.Len(t, ledger.calls, 1)
-	assert.Equal(t, postedCall{"TX-H", "@loja_checking", "@loja_receivables"}, ledger.calls[0])
 	assert.Equal(t, domain.TxStatusPostedAfterReconciliation, tx.Status)
-	assert.Equal(t, "@loja_receivables", store.Txs["TX-H"].SourceAccountAlias)
+	assert.Equal(t, "OFP-TX-H", tx.MidazTransactionCode)
+	assert.NotNil(t, store.Txs["TX-H"].ResolvedAt)
 
-	// Second call: already resolved, no second posting.
-	_, err = uc.PostHeld(context.Background(), PostHeldInput{BankTransactionID: "TX-H"})
+	_, err = uc.Release(context.Background(), "TX-H")
 	assert.ErrorIs(t, err, ErrHeldTxNotAwaiting)
-	assert.Len(t, ledger.calls, 1)
+	_, err = uc.Release(context.Background(), "UNKNOWN")
+	assert.ErrorIs(t, err, ErrHeldTxNotFound)
 }
 
-func TestPostHeld_DefaultsToClearingAccount(t *testing.T) {
-	_, ledger, uc := holdOne(t)
+func TestMarkSettled_KeepsThePostingOfTheDeposit(t *testing.T) {
+	store, uc := awaitingOne(t)
+	settle := func(code string) error {
+		_, err := uc.MarkSettled(context.Background(), MarkSettledInput{BankTransactionID: "TX-H", MidazTransactionCode: code})
+		return err
+	}
+	require.NoError(t, settle("MIDAZ-SETTLE-1"))
+	line := store.Txs["TX-H"]
+	assert.Equal(t, domain.TxStatusSettledViaReceivables, line.Status)
+	assert.Equal(t, "OFP-TX-H", line.MidazTransactionCode)
+	assert.Equal(t, "MIDAZ-SETTLE-1", line.SettlementCode)
 
-	_, err := uc.PostHeld(context.Background(), PostHeldInput{BankTransactionID: "TX-H"})
-	require.NoError(t, err)
-	assert.Equal(t, "@external/BRL", ledger.calls[0].source)
-}
-
-func TestPostHeld_FailedPostKeepsLineAwaiting(t *testing.T) {
-	store, ledger, uc := holdOne(t)
-	ledger.err = errors.New("midaz down")
-
-	_, err := uc.PostHeld(context.Background(), PostHeldInput{BankTransactionID: "TX-H"})
-	require.Error(t, err)
-	assert.Equal(t, domain.TxStatusAwaitingReconciliation, store.Txs["TX-H"].Status)
-}
-
-func TestMarkSettled_ResolvesHeldLineWithoutPosting(t *testing.T) {
-	store, ledger, uc := holdOne(t)
-
-	tx, err := uc.MarkSettled(context.Background(), MarkSettledInput{BankTransactionID: "TX-H", MidazTransactionCode: "MIDAZ-SETTLE-1"})
-	require.NoError(t, err)
-	assert.Empty(t, ledger.calls)
-	assert.Equal(t, domain.TxStatusSettledViaReceivables, tx.Status)
-	assert.Equal(t, "MIDAZ-SETTLE-1", store.Txs["TX-H"].MidazTransactionCode)
-
-	// Idempotent for the same code
-	_, err = uc.MarkSettled(context.Background(), MarkSettledInput{BankTransactionID: "TX-H", MidazTransactionCode: "MIDAZ-SETTLE-1"})
-	require.NoError(t, err)
-
-	// After settlement the line cannot be posted again
-	_, err = uc.PostHeld(context.Background(), PostHeldInput{BankTransactionID: "TX-H"})
+	require.NoError(t, settle("MIDAZ-SETTLE-1"), "repeating is safe")
+	assert.ErrorIs(t, settle("MIDAZ-SETTLE-2"), ErrHeldTxConflict)
+	_, err := uc.Release(context.Background(), "TX-H")
 	assert.ErrorIs(t, err, ErrHeldTxNotAwaiting)
 }
 
@@ -166,11 +173,11 @@ func TestMarkSettled_ConflictWhenAlreadyPostedDirect(t *testing.T) {
 	ledger := &fakeLedger{}
 	_, _ = NewTransactionIngestor(store, ledger).Ingest(context.Background(), &conn, bankTx("TX-D", domain.CreditDebitCredit))
 
-	_, err := NewResolveHeldTransactionUseCase(store, ledger).MarkSettled(context.Background(), MarkSettledInput{BankTransactionID: "TX-D", MidazTransactionCode: "X"})
+	_, err := NewResolveHeldTransactionUseCase(store).MarkSettled(context.Background(), MarkSettledInput{BankTransactionID: "TX-D", MidazTransactionCode: "X"})
 	assert.ErrorIs(t, err, ErrHeldTxConflict)
 }
 
-func TestSyncTransactions_HoldsCreditsOfStoredReconciliationConnection(t *testing.T) {
+func TestSyncTransactions_CreditsOfStoredReconciliationConnectionAwait(t *testing.T) {
 	conn := reconConn()
 	store := testutil.NewMemStore(conn)
 	provider := &mockProvider{txs: []domain.BankTransaction{
@@ -186,6 +193,5 @@ func TestSyncTransactions_HoldsCreditsOfStoredReconciliationConnection(t *testin
 	require.NoError(t, err)
 	assert.Equal(t, 1, res.RecordsHeld)
 	assert.Equal(t, 1, res.RecordsPosted)
-	require.Len(t, ledger.calls, 1)
-	assert.Equal(t, "TX-OUT", ledger.calls[0].txID)
+	assert.Len(t, ledger.calls, 2, "both are in Midaz")
 }

@@ -17,7 +17,7 @@ import (
 func overviewGet(t *testing.T, repo domain.OverviewRepository, path string) (int, string) {
 	t.Helper()
 	app := NewRouter(nil, nil, nil, nil, NewInternalHandler(nil, nil), "s3cret", testGatewayToken)
-	NewOverviewHandler(query.NewOverviewUseCase(repo, nil, nil)).Register(app)
+	NewOverviewHandler(query.NewOverviewUseCase(repo, testutil.Statement{}, nil, nil)).Register(app)
 	req := httptest.NewRequest(http.MethodGet, path, nil)
 	req.Header.Set("Authorization", "Bearer s3cret")
 	resp, err := app.Test(req)

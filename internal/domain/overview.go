@@ -24,7 +24,7 @@ type ConnectionOverview struct {
 	LastSyncStatus        string     // status of the sync checkpoint, empty when there is none
 }
 
-// StatementFilter narrows the listing of ingested bank lines.
+// StatementFilter narrows the statement.
 type StatementFilter struct {
 	CompanyID    string // Optional: only connections of this company
 	ConnectionID string
@@ -48,7 +48,25 @@ type StatementTotals struct {
 type StatementLine struct {
 	ProcessedTransaction
 	BankName  string
-	CompanyID string // only in ListLineChanges
+	CompanyID string
+}
+
+// LedgerLine is money that moved in a bank account, as Midaz has it.
+type LedgerLine struct {
+	BankTransactionID  string // the id of the bank, or of the Midaz operation when it did not come from the bank
+	MidazTransactionID string
+	Direction          string          // CREDIT or DEBIT
+	Amount             decimal.Decimal // always positive
+	BookedAt           time.Time
+	Description        string
+	CounterpartyName   string
+	PaymentType        string
+}
+
+// LedgerStatement reads the statement of an account from Midaz, the source of truth for what moved.
+type LedgerStatement interface {
+	// ListBankLines returns what moved between two days, both included, in no particular order.
+	ListBankLines(ctx context.Context, accountAlias string, from, to time.Time) ([]LedgerLine, error)
 }
 
 // SyncSummary aggregates what was ingested so far across all connections.
@@ -63,8 +81,8 @@ type SyncSummary struct {
 // An empty companyID covers every company.
 type OverviewRepository interface {
 	ListConnections(ctx context.Context, companyID string) ([]ConnectionOverview, error)
-	// ListStatement returns one page of bank lines, newest first, and the totals of the filter.
-	ListStatement(ctx context.Context, filter StatementFilter) ([]StatementLine, *StatementTotals, error)
+	// FindLines returns, by bank id, where the reconciliation of the lines stands.
+	FindLines(ctx context.Context, bankTxIDs []string) (map[string]ProcessedTransaction, error)
 	// ListLineChanges returns the lines of every company ingested after (since, afterID), oldest first, without the opening balances.
 	ListLineChanges(ctx context.Context, since time.Time, afterID string, limit int) ([]StatementLine, error)
 	GetSyncSummary(ctx context.Context, companyID string) (*SyncSummary, error)
@@ -105,7 +123,7 @@ func (t CreditDebitType) Direction() string {
 // waiting for the reconciler, or already posted against a receivables account.
 func (t *ProcessedTransaction) IsCardReconciliation() bool {
 	switch t.Status {
-	case TxStatusAwaitingReconciliation, TxStatusPosting, TxStatusSettledViaReceivables:
+	case TxStatusAwaitingReconciliation, TxStatusSettledViaReceivables:
 		return true
 	case TxStatusPostedAfterReconciliation:
 		return t.SourceAccountAlias != "" && t.SourceAccountAlias != ExternalBRLAccountAlias

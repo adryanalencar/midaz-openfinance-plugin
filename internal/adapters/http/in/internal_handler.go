@@ -10,7 +10,7 @@ import (
 	"github.com/gofiber/fiber/v2"
 )
 
-// InternalHandler exposes the bank lines held for reconciliation and the endpoints the external
+// InternalHandler exposes the bank lines awaiting reconciliation and the endpoints the external
 // Arcv reconciler uses to resolve them. Routes under /v1/internal are token protected.
 type InternalHandler struct {
 	storage  command.HeldStorage
@@ -28,7 +28,7 @@ func (h *InternalHandler) unavailable(c *fiber.Ctx) error {
 	})
 }
 
-// ListAwaitingReconciliation lists credits held (not posted to Midaz) until the reconciler decides.
+// ListAwaitingReconciliation lists the deposits the reconciler has not told what they are. They are already in Midaz.
 // Query params: connectionId, limit, offset.
 func (h *InternalHandler) ListAwaitingReconciliation(c *fiber.Ctx) error {
 	if h.storage == nil {
@@ -67,7 +67,7 @@ type connectionView struct {
 	ReconciliationReceivablesAccount string `json:"reconciliationReceivablesAccount,omitempty"`
 }
 
-// GetConnection returns the ledger side of a bank connection, whatever its status: a deposit held
+// GetConnection returns the ledger side of a bank connection, whatever its status: a deposit from
 // before the consent expired still has to be resolved.
 func (h *InternalHandler) GetConnection(c *fiber.Ctx) error {
 	if h.storage == nil {
@@ -94,45 +94,25 @@ func (h *InternalHandler) GetConnection(c *fiber.Ctx) error {
 	})
 }
 
-// PostHeldRequest: sourceAccountAlias is the Midaz account the deposit comes from. Omit it to use
-// @external/BRL (deposit not related to receivables).
-type PostHeldRequest struct {
-	SourceAccountAlias string `json:"sourceAccountAlias,omitempty"`
-}
-
-// PostHeld posts a held bank line to Midaz with the source decided by the reconciler.
+// PostHeld records that a deposit is not the money of sales. The name of the route is from when the deposit was only
+// posted to Midaz here.
 func (h *InternalHandler) PostHeld(c *fiber.Ctx) error {
 	if h.resolver == nil {
 		return h.unavailable(c)
 	}
-
-	var req PostHeldRequest
-	if len(c.Body()) > 0 {
-		if err := c.BodyParser(&req); err != nil {
-			return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "invalid request body"})
-		}
-	}
-
-	tx, err := h.resolver.PostHeld(c.Context(), command.PostHeldInput{
-		BankTransactionID:  c.Params("bankTransactionId"),
-		SourceAccountAlias: req.SourceAccountAlias,
-	})
+	tx, err := h.resolver.Release(c.Context(), c.Params("bankTransactionId"))
 	if err != nil {
 		return resolveError(c, err, tx)
 	}
-
 	return c.Status(fiber.StatusOK).JSON(tx)
 }
 
 type MarkProcessedRequest struct {
 	BankTransactionID    string `json:"bankTransactionId"`
 	MidazTransactionCode string `json:"midazTransactionCode"`
-	ConnectionID         string `json:"connectionId,omitempty"`
-	Status               string `json:"status"` // defaults to "SETTLED_VIA_RECEIVABLES"
 }
 
-// MarkProcessed records that a held bank line was already posted in Midaz by another component
-// (e.g. the receivables plugin settlement, whose source is the receivables account).
+// MarkProcessed records that the receivables plugin wrote off in Midaz the sales a deposit paid.
 func (h *InternalHandler) MarkProcessed(c *fiber.Ctx) error {
 	var req MarkProcessedRequest
 	if err := c.BodyParser(&req); err != nil {
@@ -153,8 +133,6 @@ func (h *InternalHandler) MarkProcessed(c *fiber.Ctx) error {
 	tx, err := h.resolver.MarkSettled(c.Context(), command.MarkSettledInput{
 		BankTransactionID:    req.BankTransactionID,
 		MidazTransactionCode: req.MidazTransactionCode,
-		ConnectionID:         req.ConnectionID,
-		Status:               req.Status,
 	})
 	if err != nil {
 		return resolveError(c, err, tx)
@@ -169,7 +147,7 @@ func (h *InternalHandler) MarkProcessed(c *fiber.Ctx) error {
 
 func resolveError(c *fiber.Ctx, err error, tx *domain.ProcessedTransaction) error {
 	switch {
-	case errors.Is(err, command.ErrHeldTxNotAwaiting), errors.Is(err, command.ErrHeldTxConflict):
+	case errors.Is(err, command.ErrHeldTxNotAwaiting), errors.Is(err, command.ErrHeldTxConflict), errors.Is(err, command.ErrHeldTxNotPosted):
 		return c.Status(fiber.StatusConflict).JSON(fiber.Map{"error": err.Error(), "transaction": tx})
 	default:
 		return fail(c, err, fiber.StatusBadGateway)
